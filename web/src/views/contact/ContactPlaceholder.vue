@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 </script>
 
 <template>
-  <div class="contact-placeholder drag-region">
+  <div class="contact-placeholder">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
       <circle cx="9" cy="7" r="4" />
