@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 </script>
 
 <template>
-  <div class="mcp-placeholder drag-region">
+  <div class="mcp-placeholder">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
       <rect x="3" y="4" width="18" height="7" rx="2" />
       <rect x="3" y="13" width="18" height="7" rx="2" />
