@@ -7,6 +7,19 @@ const md = new MarkdownIt({
   breaks: true,
 })
 
+// 外部 http(s) 链接统一新窗口打开（主进程 setWindowOpenHandler 转系统浏览器），
+// 绝不在应用窗口内原地跳转顶掉界面；站内锚点/相对路径不动
+const defaultLink = md.renderer.rules.link_open
+md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]
+  const href = String(token.attrGet('href') ?? '')
+  if (/^https?:/i.test(href)) {
+    token.attrSet('target', '_blank')
+    token.attrSet('rel', 'noopener noreferrer')
+  }
+  return defaultLink ? defaultLink(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
+}
+
 // 工作区图片路径（智能体生成的图片等）在气泡内经 /api/fs/content 展示；http 外链保持原样
 const defaultImage = md.renderer.rules.image
 md.renderer.rules.image = (tokens, idx, options, env, self) => {

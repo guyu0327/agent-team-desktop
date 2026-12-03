@@ -12,8 +12,14 @@ const props = defineProps<{
   selectedId?: string
   /** 自动档文案（如「自动（第一个智能体）」），不传不显示该行 */
   autoLabel?: string
+  /** 多选模式：点行只切换勾选，底部「确定」统一提交（不传为单选即选即关） */
+  multiple?: boolean
+  /** 多选初始勾选集合 */
+  selectedIds?: string[]
+  /** 需要排除的智能体（如任务执行者不进协作成员候选） */
+  excludeIds?: string[]
 }>()
-const emit = defineEmits<{ select: [id: string]; close: [] }>()
+const emit = defineEmits<{ select: [id: string]; selectMany: [ids: string[]]; close: [] }>()
 
 const agentStore = useAgentStore()
 const presetStore = useModelPresetStore()
@@ -37,9 +43,11 @@ interface AgentGroup {
 }
 
 const groups = computed<AgentGroup[]>(() => {
+  const excluded = new Set(props.excludeIds ?? [])
   const named = new Map<string, Agent[]>()
   const ungrouped: Agent[] = []
   for (const a of agentStore.agents) {
+    if (excluded.has(a.id)) continue
     if (a.groupName) {
       const list = named.get(a.groupName)
       if (list) list.push(a)
@@ -58,10 +66,29 @@ function agentDesc(a: Agent) {
   return a.description || (a.presetId ? presetStore.findById(a.presetId)?.name : '') || t('common.noPreset')
 }
 
-/** 单选即选即关 */
-function pick(id: string) {
-  emit('select', id)
+// 多选模式的工作副本：组件每次打开重新挂载，初始值即父级已选集合
+const working = ref(new Set(props.selectedIds ?? []))
+
+function onRowClick(id: string) {
+  if (!props.multiple) {
+    emit('select', id)
+    emit('close')
+    return
+  }
+  const next = new Set(working.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  working.value = next
+}
+
+function confirmMulti() {
+  emit('selectMany', [...working.value])
   emit('close')
+}
+
+/** 勾选态：多选看工作副本，单选看 selectedId */
+function isChecked(id: string) {
+  return props.multiple ? working.value.has(id) : props.selectedId === id
 }
 </script>
 
@@ -76,7 +103,7 @@ function pick(id: string) {
       <h2 class="modal-title">{{ title }}</h2>
 
       <div class="member-list">
-        <button v-if="autoLabel" type="button" class="member-row" :class="{ selected: !selectedId }" @click="pick('')">
+        <button v-if="autoLabel && !multiple" type="button" class="member-row" :class="{ selected: !selectedId }" @click="onRowClick('')">
           <span class="auto-badge">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z" />
@@ -116,15 +143,15 @@ function pick(id: string) {
               :key="agent.id"
               type="button"
               class="member-row"
-              :class="{ selected: selectedId === agent.id }"
-              @click="pick(agent.id)"
+              :class="{ selected: isChecked(agent.id) }"
+              @click="onRowClick(agent.id)"
             >
               <Avatar :name="agent.name" :avatar="agent.avatar" :size="32" />
               <div class="member-info">
                 <span class="member-name">{{ agent.name }}</span>
                 <span class="member-desc">{{ agentDesc(agent) }}</span>
               </div>
-              <span class="check" :class="{ checked: selectedId === agent.id }">
+              <span class="check" :class="{ checked: isChecked(agent.id) }">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
                   <path d="m5 12 5 5 9-10" />
                 </svg>
@@ -134,6 +161,12 @@ function pick(id: string) {
         </div>
 
         <p v-if="agentStore.agents.length === 0" class="empty">{{ t('contact.empty') }}</p>
+      </div>
+
+      <!-- 多选模式：点行只改勾选，底部统一提交 -->
+      <div v-if="multiple" class="picker-footer">
+        <button type="button" class="footer-btn" @click="emit('close')">{{ t('common.cancel') }}</button>
+        <button type="button" class="footer-btn primary" @click="confirmMulti">{{ t('common.ok') }}</button>
       </div>
     </div>
   </div>
@@ -302,5 +335,36 @@ function pick(id: string) {
   text-align: center;
   font-size: $font-size-sm;
   color: $text-tertiary;
+}
+
+.picker-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: $spacing-md;
+  padding-top: $spacing-sm;
+  border-top: 1px solid $border-color;
+}
+
+.footer-btn {
+  padding: 6px $spacing-xl;
+  border-radius: $radius-sm;
+  background: $bg-input;
+  color: $text-primary;
+  font-size: $font-size-sm;
+  cursor: pointer;
+  transition: background $transition-fast;
+
+  &:hover {
+    background: $bg-hover;
+  }
+
+  &.primary {
+    background: $primary-color;
+    color: $text-white;
+
+    &:hover {
+      background: $primary-hover;
+    }
+  }
 }
 </style>

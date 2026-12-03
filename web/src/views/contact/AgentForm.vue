@@ -9,6 +9,7 @@ import { autoFillAgent } from '@/api/agent'
 import { confirmAction } from '@/composables/confirm'
 import Avatar from '@/components/common/Avatar.vue'
 import { AVATAR_PALETTE, encodeAvatar, hashColor, parseAvatar } from '@/utils/avatar'
+import { isChatProtocol } from '@/utils/preset'
 import { t } from '@/i18n'
 
 const props = defineProps<{ id?: string }>()
@@ -129,7 +130,7 @@ const nameError = computed(() => (form.name.trim() ? '' : t('agentForm.nameRequi
 const presetOptions = computed(() => presetStore.presets)
 
 const imagePresetOptions = computed(() =>
-  presetStore.presets.filter((p) => p.protocol !== 'openai-chat'),
+  presetStore.presets.filter((p) => !isChatProtocol(p.protocol)),
 )
 
 const PROTOCOL_LABELS = computed<Record<string, string>>(() => ({
@@ -183,7 +184,7 @@ function toggleSkill(skillId: string) {
 }
 
 // —— 一句话自动生成（仅新建页）：生成基础六项，预设与技能仍由用户手动选择 ——
-const chatPresets = computed(() => presetStore.presets.filter((p) => p.protocol === 'openai-chat'))
+const chatPresets = computed(() => presetStore.presets.filter((p) => isChatProtocol(p.protocol)))
 
 const AUTO_MODEL_KEY = 'agent-autofill-model'
 

@@ -7,18 +7,23 @@ import { useAgentStore } from '@/stores/agent'
 import { useModelPresetStore } from '@/stores/modelPreset'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import { openSettings, showSettings } from '@/composables/settingsModal'
-import { stopOrchestration } from '@/api/conversation'
+import { forkConversation, stopOrchestration } from '@/api/conversation'
 import { getWechatStatus, updateWechatSettings, type WechatStatus } from '@/api/wechat'
 import { getQqStatus, updateQqSettings, type QqStatus } from '@/api/qq'
-import type { Agent, AskRequest, Attachment, Message, OpRequest } from '@/types'
+import type { Agent, AskRequest, Attachment, Message, MessageQuote, OpRequest } from '@/types'
 import MessageBubble from '@/components/common/MessageBubble.vue'
 import AskCard from '@/components/common/AskCard.vue'
+import PlanCard from '@/components/common/PlanCard.vue'
+import { ensureTicker, formatRemaining, remainingSeconds } from '@/utils/countdown'
+import { isSessionGrantableOp } from '@/utils/opTypes'
 import SessionGrantsPopover from '@/components/common/SessionGrantsPopover.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
+import ContextMeter from './ContextMeter.vue'
 import ChatMenu from './components/ChatMenu.vue'
 import HistoryPopover from './components/HistoryPopover.vue'
 import Avatar from '@/components/common/Avatar.vue'
 import { formatDividerTime } from '@/utils/time'
+import { formatRoundStats } from '@/utils/roundStats'
 import { channelConversation } from '@/utils/conversationName'
 import { QQ_AVATAR } from '@/constants/channelAvatars'
 import { fsContentUrl, isImagePath } from '@/utils/image'
@@ -65,6 +70,8 @@ let mentionDismissed: { start: number; pos: number } | null = null
 
 const conversation = computed(() => conversationStore.conversations.find((c) => c.id === props.id))
 const messages = computed(() => conversationStore.currentMessages)
+/** 最近一轮回复的统计（done 事件带回；下一轮发送时由 store 清除） */
+const lastRoundStats = computed(() => (props.id ? conversationStore.roundStatsByConv[props.id] : undefined))
 
 watch(conversation, (conv) => {
   if (!conv && route.name === 'Chat') router.push('/chat')
@@ -280,6 +287,7 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   grep_files: 'chat.toolGrepFiles',
   glob_files: 'chat.toolGlobFiles',
   execute: 'chat.toolExecute',
+  smart_review: 'chat.toolSmartReview',
   view_image: 'chat.toolViewImage',
   generate_image: 'chat.toolGenerateImage',
   schedule_task: 'chat.toolScheduleTask',
@@ -326,6 +334,9 @@ const msgCtxItems = computed(() => {
   if (!msgCtx.value) return []
   const items = [{ key: 'copy-text', label: t('chat.copyText') }]
   if (msgCtx.value.imgSrc) items.push({ key: 'copy-image', label: t('chat.copyImage') })
+  items.push({ key: 'quote', label: t('chat.quote') })
+  // 从此分叉：复制截至该消息（含）的内容为全新会话；微信/QQ 通道会话不支持
+  if (!isChannelConv.value) items.push({ key: 'fork', label: t('chat.forkFrom') })
   return items
 })
 
@@ -339,13 +350,72 @@ async function onMsgCtxSelect(key: string) {
     } else if (key === 'copy-image' && ctx.imgSrc) {
       await copyImage(ctx.imgSrc)
       showToast(t('chat.imageCopied'))
+    } else if (key === 'quote') {
+      chooseQuote(ctx.msg)
+    } else if (key === 'fork') {
+      // 从此分叉：新会话继承成员/模式/授权，携带截至该消息的全部内容，原会话不动
+      const fresh = await forkConversation(props.id, ctx.msg.id)
+      showToast(t('chat.forkCreated'))
+      await conversationStore.loadConversations()
+      router.push(`/chat/${fresh.id}`)
     }
   } catch (err) {
     alertAction(err instanceof Error ? err.message : t('chat.copyFailed'))
   }
 }
 
+// 右键引用：发送者显示名与原文做成快照随消息一起提交落库，之后改名/删除不影响回显，
+// 后端按快照把「谁此前发送了什么」注入给模型
+const quote = ref<MessageQuote | null>(null)
+
+/** 被引用正文的展示口径：无正文的图片/文件消息用占位符（注入给模型同此口径） */
+function quotedBodyOf(msg: Message): string {
+  if (msg.content?.trim()) return msg.content
+  const atts = msg.attachments ?? []
+  if (atts.some((a) => a.type === 'image')) return t('chat.quoteImage')
+  return t('chat.quoteFile')
+}
+
+function chooseQuote(msg: Message) {
+  const name = msg.senderType === 'user'
+    ? t('chat.replySelf')
+    : agentStore.getById(msg.senderId)?.name ?? msg.senderName ?? t('chat.quoteMember')
+  quote.value = {
+    senderType: msg.senderType === 'user' ? 'user' : 'agent',
+    senderName: name,
+    content: quotedBodyOf(msg),
+  }
+  inputRef.value?.focus()
+}
+
+/** 引用预览条上的发送者名 */
+function quoteName(q: MessageQuote) {
+  return q.senderType === 'user' ? t('chat.replySelf') : q.senderName || t('chat.quoteMember')
+}
+
 const pendingRequests = computed(() => conversationStore.pendingOpRequests(props.id))
+/** 待决定的任务计划卡（submit_plan，批准/取消后协作才推进） */
+const pendingPlans = computed(() => conversationStore.pendingPlans(props.id))
+
+// 秒级心跳：驱动三类卡片的倒计时刷新（模块级单例，多卡共用）
+ensureTicker()
+const remaining = (card: { deadline?: number }) => remainingSeconds(card.deadline)
+const fmtRemaining = (card: { deadline?: number }) => {
+  const s = remaining(card)
+  return s == null ? '' : formatRemaining(s)
+}
+
+function answerPlan(requestId: string, decision: 'approve' | 'cancel') {
+  conversationStore.answerPlanAction(props.id, requestId, decision).catch(() => {})
+}
+
+/** 跳回分叉来源：来源在消息列表跳聊天，已归档跳历史详情（此前固定跳 /chat 会撞空页关闭会话） */
+function openForkSource() {
+  const src = conversation.value?.forkedFrom
+  if (!src) return
+  if (conversationStore.findConv(src)) router.push(`/chat/${src}`)
+  else router.push(`/history/${src}`)
+}
 
 async function decideOp(r: OpRequest, decision: 'once' | 'conversation' | 'deny' | 'whitelist') {
   try {
@@ -355,13 +425,30 @@ async function decideOp(r: OpRequest, decision: 'once' | 'conversation' | 'deny'
   }
 }
 
-const OP_TITLES = computed<Record<OpRequest['opType'], string>>(() => ({
+const OP_TITLES = computed<Record<string, string>>(() => ({
   write: t('chat.opWrite'),
   edit: t('chat.opEdit'),
   shell: t('chat.opShell'),
   browser: t('chat.opBrowser'),
   computer: t('chat.opComputer'),
+  skill_install: t('chat.opSkillInstall'),
+  skill_update: t('chat.opSkillUpdate'),
+  skill_delete: t('chat.opSkillDelete'),
+  task_create: t('chat.opTaskCreate'),
+  task_update: t('chat.opTaskUpdate'),
+  task_delete: t('chat.opTaskDelete'),
+  file_delete: t('chat.opFileDelete'),
+  mcp_server_create: t('chat.opMcpServerCreate'),
+  mcp_server_update: t('chat.opMcpServerUpdate'),
+  mcp_server_delete: t('chat.opMcpServerDelete'),
 }))
+
+/** 卡片标题：已知类型取映射；MCP 按服务器细分是动态类型 mcp_<id>，标题统一「MCP 工具」，具体服务器/工具看 target 行 */
+function opTitleOf(opType: string): string {
+  if (OP_TITLES.value[opType]) return OP_TITLES.value[opType]
+  if (opType.startsWith('mcp_')) return t('chat.opMcp')
+  return t('chat.opOther')
+}
 
 const pendingAsks = computed(() => conversationStore.pendingAsks(props.id))
 
@@ -488,16 +575,6 @@ function openAgentProfile(msg: Message) {
 /** 本会话最近一轮注入模型的上下文字符量与预算（回合开始时由 context_size 事件推送） */
 const ctxSize = computed(() => conversationStore.contextSizeByConv[props.id])
 
-/** 字符数缩写（32400 → 32.4k），与压缩预算同一字符口径 */
-function fmtK(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n)
-}
-
-/** 上下文占预算的百分比（四舍五入取整，无预算按 0） */
-function pct(n: number, total: number): string {
-  return total > 0 ? String(Math.round((n * 100) / total)) : '0'
-}
-
 // 实时转写：按住麦克风说话，识别文本实时刷新到草稿尾部（tailLen 剥离法，不干扰用户编辑头部）
 const {
   phase: rtPhase,
@@ -608,8 +685,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  stopWatch?.()
-  stopWatch = null
+  if (watchedId) conversationStore.releaseWatch(watchedId)
+  watchedId = null
   danceDispose() // 离开聊天页停掉采集（意图仍在，重进自动恢复）
   window.removeEventListener('pointerup', onReleaseAnywhere)
   window.removeEventListener('pointercancel', onReleaseAnywhere)
@@ -806,26 +883,30 @@ danceSetPainter((amps) => {
   })
 })
 
-// 常驻订阅扇出事件：微信等后台触发的回合没有本地发送方，正在查看该会话时靠它实时看到流式输出。
-// 普通本地发送的事件只走各自请求的响应流，不会向观察者扇出，两路处理不会重复
-let stopWatch: (() => void) | null = null
+// 订阅扇出事件：微信等后台触发的回合没有本地发送方，正在查看该会话时靠它实时看到流式输出。
+// 订阅在 store 侧按会话保活（回合进行期间跨切换不丢增量），切换/卸载时经 releaseWatch 释放
 
 // 输入区草稿按会话留存：键入即写入 store（仅内存——切页/切会话保留、重启软件清空）；
 // 切换会话时 props.id 的 watch 恢复对应草稿，顺带修掉草稿跨会话串门的旧问题
 watch(draft, (text) => conversationStore.setChatDraft(props.id, text))
 
+let watchedId: string | null = null
+
 watch(
   () => props.id,
   (id) => {
     if (!id) return
-    stopWatch?.()
+    // 切换会话：释放上一个会话的订阅（回合仍在进行时 store 会保活，增量继续积累不丢失）
+    if (watchedId && watchedId !== id) conversationStore.releaseWatch(watchedId)
     mention.value = null
     pendingAttachments.value = []
+    quote.value = null
     // 恢复该会话的输入草稿（仅内存，重启即清）
     draft.value = conversationStore.chatDraftByConv[id] ?? ''
     conversationStore.setActive(id)
     forceScrollToBottom()
-    stopWatch = conversationStore.watchConversation(id)
+    conversationStore.watchConversation(id)
+    watchedId = id
     // 进入/刷新会话即重算上下文指示，刷新页面后立即有数值，不必等下一轮回复
     conversationStore.refreshContextSize(id)
   },
@@ -849,16 +930,19 @@ watch(imageAgentName, () => scrollToBottom())
 async function handleSend() {
   const content = draft.value.trim()
   const attachments = pendingAttachments.value
+  const quoteSnapshot = quote.value
   if (!content && attachments.length === 0) return
   draft.value = ''
   pendingAttachments.value = []
   mention.value = null
+  quote.value = null
   forceScrollToBottom()
   try {
-    await conversationStore.sendMessage(content, attachments)
+    await conversationStore.sendMessage(content, attachments, quoteSnapshot)
   } catch (err) {
     draft.value = content
     pendingAttachments.value = attachments
+    quote.value = quoteSnapshot
     alertAction(err instanceof Error ? err.message : t('chat.sendFailed'))
   }
 }
@@ -1054,6 +1138,15 @@ function onKeydown(e: KeyboardEvent) {
         >
           {{ t('chat.memberCount', { n: conversation.memberIds.length }) }}
         </button>
+        <!-- 分叉来源：独立胶囊样式（与标题文字区隔）；点击跳回原会话（已归档跳历史详情） -->
+        <button
+          v-if="conversation?.forkedFrom"
+          class="forked-from"
+          :title="t('chat.forkedFromTip')"
+          @click="openForkSource"
+        >
+          ↩ {{ t('chat.forkedFromName', { name: conversation.forkSourceName || t('chat.originalConv') }) }}
+        </button>
       </span>
       <div class="more-wrap">
         <button
@@ -1153,6 +1246,8 @@ function onKeydown(e: KeyboardEvent) {
             @avatar-menu="openAvatarCtx($event, msg)"
           />
         </template>
+        <!-- 最近一轮回复的统计：done 事件带回，浅色一行缀在消息区末尾；新一轮发送即清除 -->
+        <div v-if="lastRoundStats" class="round-stats-line">{{ formatRoundStats(lastRoundStats) }}</div>
         <div v-if="showThinking && thinkingAgent" class="thinking-row">
           <Avatar v-if="thinkingAgent" :name="thinkingAgent.name" :avatar="thinkingAgent.avatar" :size="36" />
           <div class="thinking-col">
@@ -1284,14 +1379,21 @@ function onKeydown(e: KeyboardEvent) {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
             <path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" stroke-linecap="round" />
           </svg>
-          <span class="op-title">「{{ r.agentName }}」{{ OP_TITLES[r.opType] ?? t('chat.opOther') }}</span>
+          <span class="op-title">「{{ r.agentName }}」{{ opTitleOf(r.opType) }}</span>
+          <span
+            v-if="remaining(r) != null"
+            class="op-countdown"
+            :class="{ urgent: remaining(r)! <= 10 }"
+            :title="t('chat.countdownTip')"
+          >{{ fmtRemaining(r) }}</span>
         </div>
         <div v-if="r.target" class="op-target">{{ r.target }}</div>
+        <div v-if="r.reason" class="op-reason"><span class="reason-label">{{ t('chat.opReasonLabel') }}</span>{{ r.reason }}</div>
         <pre v-if="r.detail" class="op-detail">{{ r.detail }}</pre>
         <div class="op-actions">
           <button class="op-btn deny" @click="decideOp(r, 'deny')">{{ t('chat.opDeny') }}</button>
           <button v-if="r.opType === 'browser'" class="op-btn wl" @click="decideOp(r, 'whitelist')">{{ t('chat.opWhitelist') }}</button>
-          <button class="op-btn conv" @click="decideOp(r, 'conversation')">{{ t('chat.opAllowConv') }}</button>
+          <button v-if="isSessionGrantableOp(r.opType)" class="op-btn conv" @click="decideOp(r, 'conversation')">{{ t('chat.opAllowConv') }}</button>
           <button class="op-btn once" @click="decideOp(r, 'once')">{{ t('chat.opAllowOnce') }}</button>
         </div>
       </div>
@@ -1299,6 +1401,15 @@ function onKeydown(e: KeyboardEvent) {
 
     <div v-if="pendingAsks.length > 0" class="ask-requests">
       <AskCard v-for="a in pendingAsks" :key="a.requestId" :ask="a" @answer="answerAsk" />
+    </div>
+
+    <div v-if="pendingPlans.length > 0" class="ask-requests">
+      <PlanCard
+        v-for="p in pendingPlans"
+        :key="p.requestId"
+        :plan="p"
+        @decide="(requestId, decision) => answerPlan(requestId, decision)"
+      />
     </div>
 
     <footer v-if="!isChannelConv" ref="inputAreaRef" class="input-area" :class="{ dragging: isDragging, resizing }"
@@ -1371,6 +1482,15 @@ function onKeydown(e: KeyboardEvent) {
           </svg>
         </span>
       </div>
+      <!-- 引用预览条：右击消息选择「引用」后出现，× 取消；发送后随消息落库并在气泡内回显 -->
+      <div v-if="quote" class="quote-bar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 14 4 9l5-5" />
+          <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v4.5" />
+        </svg>
+        <span class="quote-text">{{ t('chat.quoteOf', { name: quoteName(quote) }) }}：{{ quote.content }}</span>
+        <button class="quote-remove" :title="t('chat.quoteRemove')" @click="quote = null">✕</button>
+      </div>
       <textarea
         ref="inputRef"
         v-model="draft"
@@ -1384,17 +1504,13 @@ function onKeydown(e: KeyboardEvent) {
         @paste="onPaste"
       />
       <div class="send-row">
-        <!-- 上下文注入量指示 + 压缩状态：压缩中百分比旁转圈，失败转圈原地变红色叹号（点击看原因）；点击文字打开压缩设置 -->
+        <!-- 上下文用量圆片 + 明细面板：点预算值打开压缩设置；压缩中转圈/失败叹号挂在圆片旁 -->
         <div v-if="ctxSize || compressing || compressError" class="ctx-status">
-          <span
-            v-if="ctxSize"
-            class="ctx-size"
-            :class="{ warn: ctxSize.chars > ctxSize.budget * 0.9 }"
-            :title="t('chat.contextSizeTip')"
-            @click="openSettings('compression')"
-          >
-            {{ t('chat.contextSize', { fixed: fmtK(ctxSize.fixed ?? 0), compress: fmtK(ctxSize.compressible ?? 0), total: fmtK(ctxSize.budget), percent: pct(ctxSize.chars, ctxSize.budget) }) }}
-          </span>
+          <ContextMeter
+            :data="ctxSize"
+            direction="up"
+            @open-settings="openSettings('compression')"
+          />
           <span v-if="compressing" class="ctx-spin" :title="t('chat.compressing')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
               <path d="M12 3a9 9 0 1 0 9 9" />
@@ -1685,6 +1801,29 @@ function onKeydown(e: KeyboardEvent) {
         color: $primary-color;
       }
     }
+
+    // 分叉来源胶囊：与标题文字明显区隔，超长省略
+    .forked-from {
+      display: inline-block;
+      margin-left: $spacing-md;
+      padding: 1px $spacing-sm;
+      font-size: $font-size-xs;
+      color: $text-tertiary;
+      background: $bg-input;
+      border: 1px solid $border-color;
+      border-radius: $radius-sm;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: all $transition-fast;
+
+      &:hover {
+        color: $text-secondary;
+        border-color: $text-tertiary;
+      }
+    }
   }
 
   .more-wrap {
@@ -1852,6 +1991,16 @@ function onKeydown(e: KeyboardEvent) {
     align-self: center;
     font-size: $font-size-xs;
     color: $text-tertiary;
+  }
+
+  /* 最近一轮的统计行：居中浅色一行，不抢消息的视觉焦点 */
+  .round-stats-line {
+    align-self: center;
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+    padding: 2px $spacing-md;
+    border-radius: $radius-sm;
+    background: $bg-input;
   }
 
   /* 系统标注（如微信会话的处理智能体切换记录）：居中弱化展示 */
@@ -2146,6 +2295,19 @@ function onKeydown(e: KeyboardEvent) {
       font-weight: 600;
       color: $text-primary;
     }
+
+    // 等待倒计时：靠右等宽显示，最后 10 秒变红提示
+    .op-countdown {
+      margin-left: auto;
+      font-size: $font-size-xs;
+      font-variant-numeric: tabular-nums;
+      color: $text-tertiary;
+
+      &.urgent {
+        color: #fa5151;
+        font-weight: 600;
+      }
+    }
   }
 
   .op-target {
@@ -2154,6 +2316,26 @@ function onKeydown(e: KeyboardEvent) {
     font-size: $font-size-xs;
     color: $text-secondary;
     word-break: break-all;
+  }
+
+  // 申请理由：AI 随调用附带的目的一句话，浅色斜体区别于技术详情
+  .op-reason {
+    margin-top: $spacing-xs;
+    font-size: $font-size-xs;
+    line-height: 1.5;
+    color: $text-secondary;
+    font-style: italic;
+    word-break: break-all;
+
+    .reason-label {
+      display: inline-block;
+      font-style: normal;
+      margin-right: 6px;
+      padding: 1px 6px;
+      border-radius: $radius-sm;
+      background: rgba(var(--c-primary-rgb), 0.12);
+      color: $primary-color;
+    }
   }
 
   .op-detail {
@@ -2238,7 +2420,6 @@ function onKeydown(e: KeyboardEvent) {
   color: #fa9d3b;
   font-size: $font-size-sm;
   flex-shrink: 0;
-
   svg {
     width: 16px;
     height: 16px;
@@ -2367,6 +2548,47 @@ function onKeydown(e: KeyboardEvent) {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+  }
+}
+
+/* 引用预览条：输入框上方一行，超长省略；× 取消引用 */
+.quote-bar {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  padding: 5px $spacing-md;
+  border-radius: $radius-sm;
+  background: rgba(var(--c-primary-rgb), 0.08);
+  color: $text-secondary;
+  font-size: $font-size-xs;
+
+  svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    color: $primary-color;
+  }
+
+  .quote-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .quote-remove {
+    flex-shrink: 0;
+    border: none;
+    background: transparent;
+    color: $text-tertiary;
+    font-size: $font-size-xs;
+    cursor: pointer;
+    padding: 2px 4px;
+
+    &:hover {
+      color: $text-primary;
     }
   }
 }

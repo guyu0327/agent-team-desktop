@@ -1,4 +1,4 @@
-import type { AskRequest, Attachment, BrowseActivityItem, Conversation, Message, OpGrant, OpRequest, ToolActivityItem, WebActivityItem } from '@/types'
+import type { AskRequest, Attachment, BrowseActivityItem, Conversation, Message, MessageQuote, OpGrant, OpRequest, PlanRequest, RoundStats, ToolActivityItem, WebActivityItem } from '@/types'
 import { t } from '@/i18n'
 import { API_TOKEN, apiHeaders, apiUrl } from './base'
 import { request } from './http'
@@ -92,6 +92,21 @@ export function setConversationMode(id: string, mode: 'passive' | 'free'): Promi
   return request(`/conversations/${id}/mode`, { method: 'PUT', body: { mode } })
 }
 
+/** 任务计划确认开关（开启时编排协作 create_team/delegate 前需提交计划经用户批准） */
+export function setPlanConfirm(id: string, enabled: boolean): Promise<void> {
+  return request(`/conversations/${id}/plan-confirm`, { method: 'PUT', body: { enabled } })
+}
+
+/** 计划卡决定：approve 批准 / cancel 取消；返回是否命中在等的请求（false=已超时或已终止） */
+export function answerPlan(requestId: string, decision: 'approve' | 'cancel'): Promise<{ answered: boolean }> {
+  return request('/conversations/plan-answer', { method: 'POST', body: { requestId, decision } })
+}
+
+/** 会话分叉：uptoMessageId 缺省 = 整卷分叉；返回创建的全新活跃会话 */
+export async function forkConversation(id: string, uptoMessageId?: string): Promise<Conversation> {
+  return request(`/conversations/${id}/fork`, { method: 'POST', body: { uptoMessageId: uptoMessageId ?? null } })
+}
+
 export function markRead(id: string): Promise<void> {
   return request(`/conversations/${id}/read`, { method: 'POST', body: {} })
 }
@@ -140,6 +155,16 @@ export function revokeOpGrant(id: string, opType: OpGrant['opType']): Promise<{ 
   return request(`/conversations/${id}/op-grants/${opType}`, { method: 'DELETE' })
 }
 
+/** 本会话智能审批开关状态：开启时未经会话授权的受控操作申请先由审批官裁决 */
+export function getReviewEnabled(id: string): Promise<{ enabled: boolean }> {
+  return request(`/conversations/${id}/review`)
+}
+
+/** 设置本会话智能审批开关；开启后未授权操作的申请由审批官自动裁决，拿不准才弹卡 */
+export function setReviewEnabled(id: string, enabled: boolean): Promise<{ enabled: boolean }> {
+  return request(`/conversations/${id}/review`, { method: 'PUT', body: { enabled } })
+}
+
 /** 提问卡片回答：answer 为所选项文本或「其他」自由输入；applied=false 表示问题已超时失效 */
 export function answerAsk(id: string, requestId: string, answer: string): Promise<{ applied: boolean }> {
   return request(`/conversations/${id}/ask-answer`, { method: 'POST', body: { requestId, answer } })
@@ -158,12 +183,19 @@ export function getContextSize(id: string): Promise<{
   conversationId: string
   chars: number
   budget: number
-  /** 固定部分（系统提示词/技能/记忆等不可压缩项） */
-  fixed: number
-  /** 可压缩部分（滚动摘要 + 水位线后历史） */
-  compressible: number
+  /** 系统提示词等固定注入 */
+  sys: number
+  /** 工具定义 schema（面板分项） */
+  tools: number
+  /** 对话历史（面板分项，压缩真正作用的对象） */
+  msgs: number
 }> {
   return request(`/conversations/${id}/context-size`)
+}
+
+/** 会话的回合统计列表（历史详情按 lastMessageId 挂到对应轮次末尾显示） */
+export async function getRoundStats(conversationId: string): Promise<RoundStats[]> {
+  return request(`/conversations/${conversationId}/round-stats`)
 }
 
 export interface SendStreamHandlers {
@@ -203,13 +235,16 @@ export interface SendStreamHandlers {
   /** 系统标注消息（微信通道切换处理智能体等），渲染为居中分隔条 */
   onSystemNote?(msg: Message): void
   /** 回合开始时推送本轮注入上下文的字符量与压缩预算（输入区指示条显示「离压缩还有多远」） */
-  onContextSize?(e: { conversationId: string; chars: number; budget: number; fixed: number; compressible: number }): void
+  onContextSize?(e: { conversationId: string; chars: number; budget: number; sys: number; tools: number; msgs: number }): void
   /** 上下文压缩开始（后台执行不阻塞回复：上下文指示条上转圈） */
   onCompressStart?(e: { conversationId: string }): void
   /** 压缩结束；ok=false 即失败（本轮按预算截断历史照常回复，指示条转圈变红色叹号、error 点击可看） */
   onCompressEnd?(e: { conversationId: string; ok: boolean; error?: string }): void
-  /** 回合结束；e.interjected=true 为插话回执流（消息已落库并扇出，主轮仍在流式，勿做回合收尾） */
-  onDone?(e?: { interjected?: boolean }): void
+  /** 回合结束；e.interjected=true 为插话回执流（消息已落库并扇出，主轮仍在流式，勿做回合收尾）；
+   *  e.roundStats 为本轮统计（耗时/工具调用/被拒审批），输入区上方浅色一行展示 */
+  onDone?(e?: { interjected?: boolean; roundStats?: RoundStats }): void
+  /** 任务计划确认卡（编排者 submit_plan 提交，批准/取消后协作才推进） */
+  onPlanRequest?(e: PlanRequest): void
 }
 
 interface SseBlock {
@@ -226,11 +261,16 @@ export async function sendMessageStream(
   content: string,
   handlers: SendStreamHandlers,
   attachments: Attachment[] = [],
+  quote?: MessageQuote | null,
 ): Promise<void> {
   const res = await fetch(apiUrl(`/api/conversations/${conversationId}/messages`), {
     method: 'POST',
     headers: apiHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ content, attachments: attachments.map((a) => ({ path: a.path })) }),
+    body: JSON.stringify({
+      content,
+      attachments: attachments.map((a) => ({ path: a.path })),
+      quote: quote ? { senderType: quote.senderType, senderName: quote.senderName ?? '', content: quote.content } : undefined,
+    }),
   })
   if (!res.ok || !res.body) {
     let message = `${t('chat.sendFailed')} (${res.status})`
@@ -354,15 +394,19 @@ function dispatch(block: SseBlock, handlers: SendStreamHandlers) {
     case 'done':
       handlers.onDone?.(payload)
       break
+    case 'plan_request':
+      handlers.onPlanRequest?.(payload)
+      break
   }
 }
 
 const STREAM_EVENTS = [
   'user_message', 'reply_start', 'reply_pending', 'thinking_delta', 'delta', 'reply_end', 'reply_error',
   'conversation_created', 'conversation_updated', 'coordination_start', 'coordination_end',
-  'discussion_start', 'discussion_end', 'op_request', 'ask_user', 'image_start', 'image_end',
+  'discussion_start', 'discussion_end', 'op_request', 'ask_user',
+  'image_start', 'image_end',
   'web_activity', 'browser_activity', 'tool_activity', 'system_note', 'context_size',
-  'compress_start', 'compress_end', 'done',
+  'compress_start', 'compress_end', 'done', 'plan_request',
 ] as const
 
 /**

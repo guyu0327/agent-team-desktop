@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import type { ModelPresetDraft, ModelPresetProtocol, ModelPresetTestResult } from '@/types'
 import { useModelPresetStore } from '@/stores/modelPreset'
 import { testModelPreset } from '@/api/modelPreset'
+import { isChatProtocol } from '@/utils/preset'
 import { t } from '@/i18n'
 
 const props = defineProps<{ id?: string }>()
@@ -45,6 +46,8 @@ const REASONING_OPTIONS = [
 
 const PROTOCOL_OPTIONS = computed<{ value: ModelPresetProtocol; label: string }[]>(() => [
   { value: 'openai-chat', label: t('models.protocolChat') },
+  { value: 'anthropic-chat', label: t('models.protocolAnthropic') },
+  { value: 'gemini-chat', label: t('models.protocolGemini') },
   { value: 'dashscope-image', label: t('models.protocolDashscope') },
   { value: 'openai-image', label: t('models.protocolOpenaiImage') },
   { value: 'siliconflow-image', label: t('models.protocolSiliconflow') },
@@ -52,6 +55,8 @@ const PROTOCOL_OPTIONS = computed<{ value: ModelPresetProtocol; label: string }[
 
 const BASE_URL_PLACEHOLDERS = computed<Record<ModelPresetProtocol, string>>(() => ({
   'openai-chat': t('presetForm.urlPhChat'),
+  'anthropic-chat': t('presetForm.urlPhAnthropic'),
+  'gemini-chat': t('presetForm.urlPhGemini'),
   'dashscope-image': t('presetForm.urlPhDashscope'),
   'openai-image': t('presetForm.urlPhOpenaiImage'),
   'siliconflow-image': t('presetForm.urlPhSiliconflow'),
@@ -59,10 +64,29 @@ const BASE_URL_PLACEHOLDERS = computed<Record<ModelPresetProtocol, string>>(() =
 
 const NAME_PLACEHOLDERS = computed<Record<ModelPresetProtocol, string>>(() => ({
   'openai-chat': t('presetForm.namePhChat'),
+  'anthropic-chat': t('presetForm.namePhAnthropic'),
+  'gemini-chat': t('presetForm.namePhGemini'),
   'dashscope-image': t('presetForm.namePhDashscope'),
   'openai-image': t('presetForm.namePhOpenaiImage'),
   'siliconflow-image': t('presetForm.namePhSiliconflow'),
 }))
+
+// 框架按协议在地址后拼接固定端点，输入框下方实时预览最终请求地址（仅对话类有拼接）：
+// OpenAI 扩展会识别地址末尾的版本段（/v1、/v3 等），此时不重复补 /v1；
+// Gemini 的端点含模型名称，随表单实时带入
+const urlPreview = computed(() => {
+  if (!isChatProtocol(form.protocol)) return ''
+  const base = form.baseUrl.trim().replace(/\/+$/, '')
+  const endpoint =
+    form.protocol === 'openai-chat'
+      ? /\/v\d+$/.test(base)
+        ? '/chat/completions'
+        : '/v1/chat/completions'
+      : form.protocol === 'anthropic-chat'
+        ? '/v1/messages'
+        : `/v1beta/models/${form.name.trim() || '{模型名称}'}:generateContent`
+  return base + endpoint
+})
 
 const saving = ref(false)
 const formError = ref('')
@@ -100,7 +124,7 @@ function cancel() {
   router.back()
 }
 
-const testable = computed(() => form.protocol === 'openai-chat')
+const testable = computed(() => isChatProtocol(form.protocol))
 
 const testing = ref(false)
 const testResult = ref<ModelPresetTestResult | null>(null)
@@ -163,6 +187,7 @@ function latencyText(ms: number) {
       <div class="field">
         <label class="label required">{{ t('models.apiLabel') }}</label>
         <input v-model="form.baseUrl" class="input" :placeholder="BASE_URL_PLACEHOLDERS[form.protocol]" />
+        <p v-if="urlPreview" class="url-preview">{{ t('presetForm.urlPreview', { url: urlPreview }) }}</p>
       </div>
 
       <div class="field">
@@ -289,6 +314,14 @@ select.input {
 .error {
   font-size: $font-size-xs;
   color: #fa5151;
+}
+
+// API 地址下方的最终请求地址预览（框架拼接固定端点，随输入实时变化）
+.url-preview {
+  font-size: $font-size-xs;
+  color: $text-tertiary;
+  word-break: break-all;
+  line-height: 1.5;
 }
 
 .test-result {

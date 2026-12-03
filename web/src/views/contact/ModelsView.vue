@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { ModelPreset } from '@/types'
 import { useModelPresetStore } from '@/stores/modelPreset'
+import { isChatProtocol } from '@/utils/preset'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import SearchBar from '@/components/common/SearchBar.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
@@ -57,8 +58,8 @@ interface PresetGroup {
 }
 
 const groups = computed<PresetGroup[]>(() => {
-  const chat = filteredPresets.value.filter((p) => p.protocol === 'openai-chat')
-  const image = filteredPresets.value.filter((p) => p.protocol !== 'openai-chat')
+  const chat = filteredPresets.value.filter((p) => isChatProtocol(p.protocol))
+  const image = filteredPresets.value.filter((p) => !isChatProtocol(p.protocol))
   const result: PresetGroup[] = []
   if (chat.length > 0) result.push({ name: t('models.groupChat'), presets: chat })
   if (image.length > 0) result.push({ name: t('models.groupImage'), presets: image })
@@ -151,8 +152,8 @@ async function onCtxSelect(key: string) {
               @contextmenu.prevent="ctx = { x: $event.clientX, y: $event.clientY, preset }"
             >
               <div class="preset-item" :class="{ active: preset.id === activeId }">
-                <span class="preset-icon" :class="{ image: preset.protocol !== 'openai-chat' }">
-                  <svg v-if="preset.protocol === 'openai-chat'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <span class="preset-icon" :class="{ image: !isChatProtocol(preset.protocol) }">
+                  <svg v-if="isChatProtocol(preset.protocol)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
                   </svg>
                   <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

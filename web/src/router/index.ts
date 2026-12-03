@@ -63,6 +63,34 @@ const router = createRouter({
           ],
         },
         {
+          path: 'mcp',
+          component: () => import('@/views/contact/McpView.vue'),
+          children: [
+            {
+              path: '',
+              name: 'McpEmpty',
+              component: () => import('@/views/contact/McpPlaceholder.vue'),
+            },
+            {
+              path: 'add',
+              name: 'McpAdd',
+              component: () => import('@/views/contact/McpForm.vue'),
+            },
+            {
+              path: ':id',
+              name: 'McpDetail',
+              component: () => import('@/views/contact/McpDetail.vue'),
+              props: true,
+            },
+            {
+              path: ':id/edit',
+              name: 'McpEdit',
+              component: () => import('@/views/contact/McpForm.vue'),
+              props: true,
+            },
+          ],
+        },
+        {
           path: 'contact',
           component: () => import('@/views/contact/ContactView.vue'),
           children: [

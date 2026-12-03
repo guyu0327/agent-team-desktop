@@ -96,8 +96,10 @@ async function onCtxSelect(key: string) {
               <span class="name">{{ skill.name }}</span>
               <span class="desc">{{ skill.description || skill.skillId }}</span>
             </div>
+            <span v-if="skill.shadowed" class="bind-count shadowed">{{ t('skills.shadowedChip') }}</span>
+            <span v-else-if="skill.source !== 'agents'" class="bind-count source">{{ skill.sourceLabel }}</span>
             <span v-if="skill.global" class="bind-count global">{{ t('skills.globalChip') }}</span>
-            <span v-else-if="skill.agentCount > 0" class="bind-count">{{ skill.agentCount }}</span>
+            <span v-else-if="!skill.shadowed && skill.agentCount > 0" class="bind-count">{{ skill.agentCount }}</span>
           </div>
         </router-link>
 
@@ -280,6 +282,18 @@ async function onCtxSelect(key: string) {
       background: rgba(52, 211, 153, 0.12);
       color: #34d399;
       border: 1px solid rgba(52, 211, 153, 0.35);
+    }
+
+    // 来源徽标：非正本根（Claude/Cursor/Gemini 目录）的技能
+    &.source {
+      background: rgba(120, 140, 255, 0.15);
+      color: #9aa7ff;
+    }
+
+    // 同名技能被更高优先级根遮蔽：当前不生效
+    &.shadowed {
+      background: rgba(250, 157, 59, 0.15);
+      color: #fa9d3b;
     }
   }
 }

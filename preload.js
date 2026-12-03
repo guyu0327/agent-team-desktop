@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('agentTeam', {
   openDataDir: () => ipcRenderer.invoke('data:open-dir'),
   // 打开本机文件/文件夹（工作区文件快捷打开）；返回 { ok, error? }
   openPath: (p) => ipcRenderer.invoke('shell:open-path', p),
+  // 在文件管理器中定位文件并高亮（登录态 json 等）；返回 { ok, error? }
+  showInFolder: (p) => ipcRenderer.invoke('shell:show-item', p),
   // 粘贴附件支持：statPath 判定是否文件夹；saveClipboardImage 把无源剪贴板图片写入临时文件并返回路径
   statPath: (p) => ipcRenderer.invoke('shell:stat', p),
   saveClipboardImage: (buf) => ipcRenderer.invoke('clipboard:save-image', buf),

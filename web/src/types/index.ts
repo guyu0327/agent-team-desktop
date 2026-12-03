@@ -43,6 +43,12 @@ export interface Skill {
   agentCount: number
   /** 全局技能：所有智能体可用（含未单独勾选的） */
   global: boolean
+  /** 所在扫描根标识：agents=正本(~/.agents/skills)，claude/cursor/gemini=厂商目录，legacy=旧目录 */
+  source: string
+  /** 来源展示名（正本 / Claude / Cursor / Gemini / 旧目录） */
+  sourceLabel: string
+  /** 同名技能已被更高优先级根遮蔽（不参与挂载，仅展示提醒） */
+  shadowed: boolean
 }
 
 export interface SkillDetail {
@@ -58,6 +64,9 @@ export interface SkillDetail {
   dir: string
   /** 辅助文件相对路径清单（不含 SKILL.md/scope.json） */
   resources: string[]
+  /** 所在扫描根标识与展示名 */
+  source: string
+  sourceLabel: string
 }
 
 export interface SkillDraft {
@@ -77,6 +86,14 @@ export interface Conversation {
   memberIds: string[]
   /** 群聊聊天模式：passive（@谁谁回）| free（成员接龙自由讨论） */
   chatMode?: 'passive' | 'free'
+  /** 任务计划确认：开启时编排协作（create_team/delegate）前需提交计划经用户批准 */
+  planConfirm?: boolean
+  /** 会话分叉来源：非空表示本会话是从该会话复制出的分支 */
+  forkedFrom?: string | null
+  /** 分叉层级标号：分叉1、分叉1-1…（徽标与名称后缀用） */
+  forkLabel?: string | null
+  /** 分叉来源会话名（「分叉自 ×××」展示用，仅分叉会话返回） */
+  forkSourceName?: string | null
   /** 群聊编排者（会话角色，非智能体全局身份）：被动模式由他协调；空=未设置，全员依次回复 */
   hostAgentId?: string | null
   pinned?: boolean
@@ -135,6 +152,12 @@ export interface ToolActivityItem {
   target?: string
   /** 可打开的本地路径（文件/目录类工具才有）：点击用系统默认方式打开 */
   openPath?: string
+  /** 失败原因文本（框架返回的错误详情，如 Tool not found / 路径越界），成功时无 */
+  errorText?: string
+  /** 审批官条目（tool=smart_review）专属：裁决理由（放行原因 / 拒绝原因 / 转交用户的说明） */
+  reasonText?: string
+  /** 审批官条目（tool=smart_review）专属：裁决耗时（如「2.4 秒」） */
+  costText?: string
 }
 
 export interface Message {
@@ -161,6 +184,40 @@ export interface Message {
   toolActivity?: ToolActivityItem[] | null
   /** 本条回复的思考过程全文（推理模型），渲染为气泡下折叠条；不进对话上下文 */
   thinking?: string | null
+  /** 被引用消息快照：发送时解析好发送者显示名（用户为「我」），气泡内渲染引用块 */
+  quote?: MessageQuote | null
+}
+
+/** 被引用消息快照：发送时前端解析好发送者显示名，后端原样落库，之后改名/删除不影响历史展示 */
+export interface MessageQuote {
+  senderType: 'user' | 'agent'
+  senderName?: string | null
+  content: string
+}
+
+/** 任务计划确认卡：编排者 submit_plan 提交，用户批准/取消后协作才推进 */
+export interface PlanRequest {
+  requestId: string
+  conversationId: string
+  agentId: string
+  agentName: string
+  /** 计划正文：谁负责什么、什么顺序、产出什么 */
+  plan: string
+  /** 服务端等待上限秒数（超时按取消处理）；倒计时渲染用 */
+  waitSeconds?: number
+  /** 前端本地填充：卡片截止时刻，非服务端字段 */
+  deadline?: number
+}
+
+/** 一轮回复的统计：done 事件实时携带，落库后历史详情按 lastMessageId 挂回对应轮次 */
+export interface RoundStats {  /** 本轮最后落库的消息 id（历史详情锚点；done 实时事件里无此字段） */
+  lastMessageId?: string
+  toolCalls: number
+  deniedOps: number
+  durationMs: number
+  /** 参与回复的智能体名（多应答者群聊），服务端已用「、」连接 */
+  responders: string
+  endReason: 'done' | 'stopped' | 'error'
 }
 
 /** 定时任务：到点向绑定会话发合成用户消息触发智能体回复 */
@@ -226,12 +283,19 @@ export interface FileGrant {
 
 /** 会话已授予的工具授权（审批卡片「本会话允许」落库的类型级授权） */
 export interface OpGrant {
-  opType: 'write' | 'edit' | 'shell' | 'browser' | 'computer'
+  /** 已知类型见下方各弹卡映射；MCP 按服务器细分，为动态 mcp_<serverId> */
+  opType: string
   grantedAt: number
 }
 
-/** 预设协议类型：openai-chat 对话 / dashscope-image、openai-image、siliconflow-image 文生图 */
-export type ModelPresetProtocol = 'openai-chat' | 'dashscope-image' | 'openai-image' | 'siliconflow-image'
+/** 预设协议类型：openai-chat、anthropic-chat、gemini-chat 对话 / dashscope-image、openai-image、siliconflow-image 文生图 */
+export type ModelPresetProtocol =
+  | 'openai-chat'
+  | 'anthropic-chat'
+  | 'gemini-chat'
+  | 'dashscope-image'
+  | 'openai-image'
+  | 'siliconflow-image'
 
 /** 模型预设：apiKey 永不返回，仅回传 hasKey 状态 */
 export interface ModelPreset {
@@ -253,6 +317,41 @@ export interface ModelPresetDraft {
   apiKey?: string
   remark: string
   reasoningEffort: string
+}
+
+/** MCP 服务器接入配置；env/headers 为敏感项，仅回传是否已配置 */
+export interface McpServer {
+  id: string
+  name: string
+  transport: 'stdio' | 'sse' | 'streamable_http'
+  command: string
+  args: string[]
+  url: string
+  hasEnv: boolean
+  hasHeaders: boolean
+  /** 使用说明：挂载该服务器工具的回合注入系统提示（适用边界/用法指引），可为空 */
+  usageNote: string | null
+  enabled: boolean
+  /** 连接实时状态：connected/toolCount/error 与配置无关，重连后变化 */
+  connected: boolean
+  toolCount: number
+  /** 工具清单（连接时缓存：名称+服务器自述），未连接为空 */
+  tools: { name: string; description: string }[]
+  error: string | null
+}
+
+/** env/headers 传 null 表示保持不变（编辑时），传空对象表示清除 */
+export interface McpServerDraft {
+  name: string
+  transport: McpServer['transport']
+  command: string
+  args: string[]
+  env?: Record<string, string> | null
+  url: string
+  headers?: Record<string, string> | null
+  /** 使用说明：挂载该服务器工具的回合注入系统提示，可空 */
+  usageNote?: string
+  enabled: boolean
 }
 
 /** 测试连接结果：ok=false 时 message 为简要失败原因 */
@@ -283,13 +382,20 @@ export interface WorkspaceSettings {
 export interface OpRequest {
   requestId: string
   conversationId: string
-  opType: 'write' | 'edit' | 'shell' | 'browser' | 'computer'
+  /** 已知类型：write/edit/shell/browser/computer、skill 与 task 系列、file_delete；MCP 为动态 mcp_&lt;serverId&gt; */
+  opType: string
   agentId: string
   agentName: string
   /** 操作目标：文件路径（shell 命令为 null） */
   target: string | null
   /** 操作详情：写入内容 / 修改前后对照 / 命令文本 */
   detail: string | null
+  /** 申请理由：AI 随调用附带的一句话目的（为什么做/预期效果），为空不显示 */
+  reason: string | null
+  /** 服务端等待上限秒数（超时按拒绝处理）；倒计时渲染用 */
+  waitSeconds?: number
+  /** 前端本地填充：卡片截止时刻（本地收到事件时 + waitSeconds），非服务端字段 */
+  deadline?: number
 }
 
 /** 智能体提问：一次一个问题，逐个弹卡；选项 ≤3 个，「其他」自由输入由前端自动附加 */
@@ -300,6 +406,10 @@ export interface AskRequest {
   agentName: string
   question: string
   options: string[]
+  /** 服务端等待上限秒数（超时按未回答处理）；倒计时渲染用 */
+  waitSeconds?: number
+  /** 前端本地填充：卡片截止时刻，非服务端字段 */
+  deadline?: number
 }
 
 /** 实时语音识别服务：讯飞流式听写的鉴权三参（PUT 请求体，密钥留空 = 保持不变） */

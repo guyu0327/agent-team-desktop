@@ -6,10 +6,14 @@ import { useUserStore } from '@/stores/user'
 import { useAgentStore } from '@/stores/agent'
 import { useModelPresetStore } from '@/stores/modelPreset'
 import { alertAction, confirmAction } from '@/composables/confirm'
+import { openSettings } from '@/composables/settingsModal'
+import ContextMeter from '@/views/chat/ContextMeter.vue'
 import { stopOrchestration } from '@/api/conversation'
 import type { Agent, AskRequest, Message, OpRequest, ScheduledTask } from '@/types'
 import MessageBubble from '@/components/common/MessageBubble.vue'
 import AskCard from '@/components/common/AskCard.vue'
+import { ensureTicker, formatRemaining, remainingSeconds } from '@/utils/countdown'
+import { isSessionGrantableOp } from '@/utils/opTypes'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import Avatar from '@/components/common/Avatar.vue'
 import {
@@ -153,6 +157,14 @@ async function onMsgCtxSelect(key: string) {
 
 const pendingRequests = computed(() => conversationStore.pendingOpRequests(props.id))
 
+// 秒级心跳：驱动审批卡倒计时刷新
+ensureTicker()
+const remaining = (card: { deadline?: number }) => remainingSeconds(card.deadline)
+const fmtRemaining = (card: { deadline?: number }) => {
+  const s = remaining(card)
+  return s == null ? '' : formatRemaining(s)
+}
+
 async function decideOp(r: OpRequest, decision: 'once' | 'conversation' | 'deny' | 'whitelist') {
   try {
     await conversationStore.decideOpRequest(props.id, r, decision)
@@ -161,12 +173,22 @@ async function decideOp(r: OpRequest, decision: 'once' | 'conversation' | 'deny'
   }
 }
 
-const OP_TITLES = computed<Record<OpRequest['opType'], string>>(() => ({
+const OP_TITLES = computed<Record<string, string>>(() => ({
   write: t('chat.opWrite'),
   edit: t('chat.opEdit'),
   shell: t('chat.opShell'),
   browser: t('chat.opBrowser'),
     computer: t('chat.opComputer'),
+    skill_install: t('chat.opSkillInstall'),
+    skill_update: t('chat.opSkillUpdate'),
+    skill_delete: t('chat.opSkillDelete'),
+    task_create: t('chat.opTaskCreate'),
+    task_update: t('chat.opTaskUpdate'),
+    task_delete: t('chat.opTaskDelete'),
+    file_delete: t('chat.opFileDelete'),
+  mcp_server_create: t('chat.opMcpServerCreate'),
+  mcp_server_update: t('chat.opMcpServerUpdate'),
+  mcp_server_delete: t('chat.opMcpServerDelete'),
 }))
 
 const pendingAsks = computed(() => conversationStore.pendingAsks(props.id))
@@ -237,15 +259,6 @@ const toggleCompressErr = () => {
 }
 
 /** 字符数缩写（32400 → 32.4k），与压缩预算同一字符口径 */
-function fmtK(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n)
-}
-
-/** 上下文占预算的百分比（四舍五入取整，无预算按 0） */
-function pct(n: number, total: number): string {
-  return total > 0 ? String(Math.round((n * 100) / total)) : '0'
-}
-
 /** 思考中指示条：任务触发到回复开始/接龙间隙显示「谁在思考」；多段回复的间隙
  *  （上一段已说完、智能体还在执行工具/酝酿下一段）思考条回归，避免静默真空 */
 const showThinking = computed(() => {
@@ -549,16 +562,13 @@ async function onMoreSelect(key: string) {
         <span v-if="currentTask" class="task-status" :class="currentTask.status">
           {{ statusLabel(currentTask.status) }}
         </span>
-        <!-- 上下文注入量指示 + 压缩状态：压缩中百分比旁转圈，失败转圈原地变红色叹号（点击看原因） -->
+        <!-- 上下文用量圆片 + 明细面板：点预算值打开压缩设置；压缩中转圈/失败叹号挂在圆片旁 -->
         <span v-if="ctxSize || compressing || compressError" class="ctx-status">
-          <span
-            v-if="ctxSize"
-            class="ctx-size"
-            :class="{ warn: ctxSize.chars > ctxSize.budget * 0.9 }"
-            :title="t('chat.contextSizeTip')"
-          >
-            {{ t('chat.contextSize', { fixed: fmtK(ctxSize.fixed ?? 0), compress: fmtK(ctxSize.compressible ?? 0), total: fmtK(ctxSize.budget), percent: pct(ctxSize.chars, ctxSize.budget) }) }}
-          </span>
+          <ContextMeter
+            :data="ctxSize"
+            direction="down"
+            @open-settings="openSettings('compression')"
+          />
           <span v-if="compressing" class="ctx-spin" :title="t('chat.compressing')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
               <path d="M12 3a9 9 0 1 0 9 9" />
@@ -678,13 +688,20 @@ async function onMoreSelect(key: string) {
             <path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" stroke-linecap="round" />
           </svg>
           <span class="op-title">「{{ r.agentName }}」{{ OP_TITLES[r.opType] ?? t('chat.opOther') }}</span>
+          <span
+            v-if="remaining(r) != null"
+            class="op-countdown"
+            :class="{ urgent: remaining(r)! <= 10 }"
+            :title="t('chat.countdownTip')"
+          >{{ fmtRemaining(r) }}</span>
         </div>
         <div v-if="r.target" class="op-target">{{ r.target }}</div>
+        <div v-if="r.reason" class="op-reason"><span class="reason-label">{{ t('chat.opReasonLabel') }}</span>{{ r.reason }}</div>
         <pre v-if="r.detail" class="op-detail">{{ r.detail }}</pre>
         <div class="op-actions">
           <button class="op-btn deny" @click="decideOp(r, 'deny')">{{ t('chat.opDeny') }}</button>
           <button v-if="r.opType === 'browser'" class="op-btn wl" @click="decideOp(r, 'whitelist')">{{ t('chat.opWhitelist') }}</button>
-          <button class="op-btn conv" @click="decideOp(r, 'conversation')">{{ t('chat.opAllowConv') }}</button>
+          <button v-if="isSessionGrantableOp(r.opType)" class="op-btn conv" @click="decideOp(r, 'conversation')">{{ t('chat.opAllowConv') }}</button>
           <button class="op-btn once" @click="decideOp(r, 'once')">{{ t('chat.opAllowOnce') }}</button>
         </div>
       </div>
@@ -1282,6 +1299,19 @@ async function onMoreSelect(key: string) {
       flex-shrink: 0;
     }
 
+    // 等待倒计时：靠右等宽显示，最后 10 秒变红提示
+    .op-countdown {
+      margin-left: auto;
+      font-size: $font-size-xs;
+      font-variant-numeric: tabular-nums;
+      color: $text-tertiary;
+
+      &.urgent {
+        color: #fa5151;
+        font-weight: 600;
+      }
+    }
+
     .op-title {
       font-size: $font-size-sm;
       font-weight: 600;
@@ -1295,6 +1325,26 @@ async function onMoreSelect(key: string) {
     font-size: $font-size-xs;
     color: $text-secondary;
     word-break: break-all;
+  }
+
+  // 申请理由：AI 随调用附带的目的一句话，浅色斜体区别于技术详情
+  .op-reason {
+    margin-top: $spacing-xs;
+    font-size: $font-size-xs;
+    line-height: 1.5;
+    color: $text-secondary;
+    font-style: italic;
+    word-break: break-all;
+
+    .reason-label {
+      display: inline-block;
+      font-style: normal;
+      margin-right: 6px;
+      padding: 1px 6px;
+      border-radius: $radius-sm;
+      background: rgba(var(--c-primary-rgb), 0.12);
+      color: $primary-color;
+    }
   }
 
   .op-detail {

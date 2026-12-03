@@ -28,7 +28,9 @@ onMounted(async () => {
     document.addEventListener('click', onDocClick, true)
     document.addEventListener('contextmenu', onOutside, true)
     document.addEventListener('keydown', onKeydown, true)
-    window.addEventListener('scroll', requestClose, true)
+    // 只在用户手势（滚轮/触摸滚动）时关闭；程序化滚动如流式输出的自动滚底不该关掉菜单
+    window.addEventListener('wheel', requestClose, true)
+    window.addEventListener('touchmove', requestClose, true)
   }, 0)
 })
 
@@ -38,7 +40,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick, true)
   document.removeEventListener('contextmenu', onOutside, true)
   document.removeEventListener('keydown', onKeydown, true)
-  window.removeEventListener('scroll', requestClose, true)
+  window.removeEventListener('wheel', requestClose, true)
+  window.removeEventListener('touchmove', requestClose, true)
 })
 
 function isOutside(e: Event) {

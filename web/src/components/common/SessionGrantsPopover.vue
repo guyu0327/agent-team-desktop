@@ -2,7 +2,9 @@
 import { computed, onMounted, ref } from 'vue'
 import type { FileGrant, OpGrant } from '@/types'
 import { listFileGrants, revokeFile } from '@/api/fs'
-import { grantOp, listOpGrants, revokeOpGrant } from '@/api/conversation'
+import { getReviewEnabled, grantOp, listOpGrants, revokeOpGrant, setReviewEnabled } from '@/api/conversation'
+import { listMcpServers } from '@/api/mcp'
+import type { McpServer } from '@/types'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import { openLocalPath } from '@/api/desktop'
 import { showToast } from '@/composables/toast'
@@ -15,32 +17,51 @@ const emit = defineEmits<{ close: [] }>()
 const rootEl = ref<HTMLElement>()
 const grants = ref<FileGrant[]>([])
 const opGrants = ref<OpGrant[]>([])
+/** 已启用的 MCP 服务器：工具授权按服务器细分（mcp_<serverId>），动态并入分组 */
+const mcpServers = ref<McpServer[]>([])
+/** 智能审批开关：开启时未经会话授权落库的申请先由审批官裁决（独立审批模型，非某位智能体） */
+const reviewOn = ref(false)
 
-/** 全部受控操作（授权开关的对象就是这 5 类：开＝本会话自动放行，关＝每次弹卡询问） */
-const opTypes = computed<OpGrant['opType'][]>(() => ['write', 'edit', 'shell', 'browser', 'computer'])
+/** 支持会话授权的高频操作，按类型分组展示（开＝本会话自动放行，关＝撤销授权恢复弹卡）；
+ * 低频类（技能/定时任务/删除文件）一次一确认，不进弹层——口径见 utils/opTypes.ts */
+const staticOpGroups = [
+  { key: 'files', types: ['write', 'edit'] },
+  { key: 'terminal', types: ['shell'] },
+  { key: 'web', types: ['browser'] },
+  { key: 'computer', types: ['computer'] },
+] as const
 
-const isOpOn = (opType: OpGrant['opType']) => opGrants.value.some((g) => g.opType === opType)
+interface OpGroup {
+  key: string
+  types: string[]
+}
+
+const opGroups = computed<OpGroup[]>(() => {
+  const groups: OpGroup[] = staticOpGroups.map((g) => ({ key: g.key, types: [...g.types] }))
+  const mcpTypes = mcpServers.value.filter((s) => s.enabled).map((s) => `mcp_${s.id}`)
+  if (mcpTypes.length > 0) groups.push({ key: 'mcp', types: mcpTypes })
+  return groups
+})
+
+const isOpOn = (opType: string) => opGrants.value.some((g) => g.opType === opType)
 
 async function open(grant: FileGrant) {
   const err = await openLocalPath(grant.path)
   if (err) showToast(err)
 }
 
-function opName(opType: OpGrant['opType']): string {
+function opName(opType: string): string {
+  // MCP 动态类型：mcp_<serverId> → 服务器名映射展示
+  if (opType.startsWith('mcp_')) {
+    const s = mcpServers.value.find((x) => `mcp_${x.id}` === opType)
+    return t('grants.opMcp', { name: s?.name ?? opType.slice(4) })
+  }
   return t(`grants.op_${opType}`)
 }
 
-function opTime(opType: OpGrant['opType']): string {
-  const g = opGrants.value.find((x) => x.opType === opType)
-  if (!g) return ''
-  const d = new Date(g.grantedAt)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-/** 开关行副标题：开＝授权时间；关＝恢复弹卡询问 */
-function opSub(opType: OpGrant['opType']): string {
-  if (isOpOn(opType)) return t('grants.grantedAt', { time: opTime(opType) })
+/** 开关行副标题：开＝不再询问，默认放行；关＝恢复弹卡询问 */
+function opSub(opType: string): string {
+  if (isOpOn(opType)) return t('grants.autoPass')
   return t('grants.opOffHint')
 }
 
@@ -64,11 +85,31 @@ async function loadOpGrants() {
   } catch {
     /* 加载失败不阻塞弹层展示 */
   }
+  try {
+    mcpServers.value = await listMcpServers()
+  } catch {
+    /* MCP 列表失败不影响既有分组 */
+  }
+  try {
+    reviewOn.value = (await getReviewEnabled(props.conversationId)).enabled
+  } catch {
+    /* 读取失败按关闭展示 */
+  }
+}
+
+/** 智能审批开关：与下方各组授权并存——已授权的操作直接放行不问审批官，
+ * 未授权的（本来要弹卡的）由审批官自动裁决，拿不准才弹卡交用户 */
+async function toggleReview() {
+  try {
+    reviewOn.value = (await setReviewEnabled(props.conversationId, !reviewOn.value)).enabled
+  } catch (e) {
+    alertAction(e instanceof Error ? e.message : t('common.opFailed'))
+  }
 }
 
 /** 开关即时生效：开＝主动授权（等同审批卡「本会话允许」），关＝撤销授权恢复弹卡；
  * 键鼠操控开启前弹确认框明示三件事（抢焦点/覆盖剪贴板/截屏见隐私），其余开关直接翻转 */
-async function toggleOp(opType: OpGrant['opType']) {
+async function toggleOp(opType: string) {
   const on = isOpOn(opType)
   if (!on && opType === 'computer') {
     const ok = await confirmAction({
@@ -136,24 +177,45 @@ async function revoke(grant: FileGrant) {
 
     <template v-else>
       <div class="tools-hint">{{ t('grants.toolsHint') }}</div>
+      <div class="review-row">
+        <svg class="icon tool" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+          <path d="M9 11l3 3 8-8" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span class="grant-info">
+          <span class="grant-name">{{ t('grants.smartReview') }}</span>
+          <span class="grant-path">{{ reviewOn ? t('grants.smartReviewOnHint') : t('grants.smartReviewOffHint') }}</span>
+        </span>
+        <span
+          class="switch"
+          :class="{ on: reviewOn }"
+          :title="reviewOn ? t('grants.switchOffTip') : t('grants.switchOnTip')"
+          @click="toggleReview"
+        >
+          <span class="knob"></span>
+        </span>
+      </div>
       <div class="grants-list tools">
-        <div v-for="op in opTypes" :key="op" class="grant-row">
-          <svg class="icon tool" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-            <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4L15 12l-3-3 2.7-2.7z" />
-          </svg>
-          <span class="grant-info">
-            <span class="grant-name">{{ opName(op) }}</span>
-            <span class="grant-path">{{ opSub(op) }}</span>
-          </span>
-          <span
-            class="switch"
-            :class="{ on: isOpOn(op) }"
-            :title="isOpOn(op) ? t('grants.switchOffTip') : t('grants.switchOnTip')"
-            @click="toggleOp(op)"
-          >
-            <span class="knob"></span>
-          </span>
-        </div>
+        <template v-for="g in opGroups" :key="g.key">
+          <div class="group-label">{{ t(`grants.group_${g.key}`) }}</div>
+          <div v-for="op in g.types" :key="op" class="grant-row">
+            <svg class="icon tool" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4L15 12l-3-3 2.7-2.7z" />
+            </svg>
+            <span class="grant-info">
+              <span class="grant-name">{{ opName(op) }}</span>
+              <span class="grant-path">{{ opSub(op) }}</span>
+            </span>
+            <span
+              class="switch"
+              :class="{ on: isOpOn(op) }"
+              :title="isOpOn(op) ? t('grants.switchOffTip') : t('grants.switchOnTip')"
+              @click="toggleOp(op)"
+            >
+              <span class="knob"></span>
+            </span>
+          </div>
+        </template>
       </div>
     </template>
   </div>
@@ -186,6 +248,81 @@ async function revoke(grant: FileGrant) {
   border-bottom: 1px solid $border-light;
 }
 
+// 智能审批开关行（工具授权弹层顶部，与下方各组授权并存）
+.review-row {
+  display: flex;
+  align-items: center;
+  gap: $spacing-md;
+  padding: $spacing-sm $spacing-sm;
+  margin-top: $spacing-xs;
+  border-radius: $radius-sm;
+  border-bottom: 1px solid $border-light;
+
+  &:hover {
+    background: $bg-panel-hover;
+  }
+
+  .icon.tool {
+    width: 16px;
+    height: 16px;
+    color: #34a853;
+    flex-shrink: 0;
+  }
+
+  .grant-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .grant-name {
+    font-size: $font-size-sm;
+    color: $text-primary;
+  }
+
+  .grant-path {
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  // 开关样式与授权行同款：开＝审批官接管未授权申请的裁决
+  .switch {
+    width: 34px;
+    height: 20px;
+    border-radius: 10px;
+    background: $border-color;
+    position: relative;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background $transition-fast;
+
+    .knob {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: $bg-panel;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+      transition: transform $transition-fast;
+    }
+
+    &.on {
+      background: #34a853;
+
+      .knob {
+        transform: translateX(14px);
+      }
+    }
+  }
+}
+
 .grants-list {
   max-height: 150px;
   overflow-y: auto;
@@ -193,9 +330,20 @@ async function revoke(grant: FileGrant) {
   flex-direction: column;
   gap: 2px;
 
-  // 5 类操作一行一个：比文件列表高些，避免内部滚动
+  // 四个静态分组 + MCP 动态分组：比文件列表高些，避免内部滚动
   &.tools {
-    max-height: 230px;
+    max-height: 320px;
+  }
+}
+
+.group-label {
+  font-size: $font-size-xs;
+  color: $text-tertiary;
+  padding: $spacing-sm $spacing-sm 2px;
+  border-bottom: 1px solid $border-light;
+
+  &:not(:first-child) {
+    margin-top: $spacing-xs;
   }
 }
 

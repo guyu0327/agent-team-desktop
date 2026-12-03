@@ -38,6 +38,13 @@ const emit = defineEmits<{
 /** 只有智能体消息走 Markdown 渲染；自己消息和错误提示保持纯文本 */
 const rendered = computed(() => renderMarkdown(props.message.content))
 
+/** 引用块的发送者名：用户消息显示「我」，智能体用发送时快照的名字 */
+const quoteName = computed(() => {
+  const q = props.message.quote
+  if (!q) return ''
+  return q.senderType === 'user' ? t('chat.replySelf') : q.senderName || t('chat.quoteMember')
+})
+
 /** 应用内图片查看器：点气泡附件图/浏览记录截图时全屏查看，不再跳系统浏览器；滚轮缩放、按住拖动、双击回原大 */
 const viewerSrc = ref<string | null>(null)
 const viewerEl = ref<HTMLElement | null>(null)
@@ -276,11 +283,19 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   computer_key: 'chat.computerToolKey',
   computer_type: 'chat.computerToolType',
   ask_user: 'chat.toolAskUser',
+  smart_review: 'chat.toolSmartReview',
 }
 
 function toolLabel(tool: string) {
   const key = TOOL_LABEL_KEYS[tool]
   return key ? t(key) : tool
+}
+
+/** 审批官条目的结论徽标：放行（绿）/ 拒绝（红）/ 转交用户（橙） */
+function reviewVerdict(item: ToolActivityItem) {
+  if (item.ok === true) return { label: t('chat.reviewVerdictAllow'), cls: 'allow' }
+  if (item.ok === false) return { label: t('chat.reviewVerdictDeny'), cls: 'deny' }
+  return { label: t('chat.reviewVerdictUser'), cls: 'user' }
 }
 
 async function openToolPath(path: string) {
@@ -326,6 +341,11 @@ defineOptions({ inheritAttrs: false })
         :class="{ error: message.type === 'error' }"
         @contextmenu.prevent="emit('bubbleMenu', $event)"
       >
+        <!-- 引用块：被引用消息的快照（发送者+原文），随消息落库，重开会话/历史会话均回显 -->
+        <div v-if="message.quote" class="quote-block">
+          <span class="qb-name">{{ quoteName }}</span>
+          <span class="qb-text">{{ message.quote.content }}</span>
+        </div>
         <div v-if="message.attachments?.length" class="attachments">
           <template v-for="att in message.attachments" :key="att.path">
             <img
@@ -348,8 +368,9 @@ defineOptions({ inheritAttrs: false })
           </template>
         </div>
         <div v-if="thinking" ref="thinkingEl" class="thinking-stream">{{ thinking }}</div>
-        <!-- 点动画只在「还没有任何文本」时出现：正文或思考流文本任一到达即隐藏，思考文字本身就是进行中的信号 -->
-        <div v-if="typing && !message.content && !thinking" class="typing">
+        <!-- 点动画只在「还没有任何文本」的对方气泡出现：正文或思考流文本任一到达即隐藏，思考文字本身就是进行中的信号；
+             自己的消息排除——纯图片消息无正文，等待回复期间会被「最后一条 + typing」误挂上点动画 -->
+        <div v-if="typing && !self && !message.content && !thinking" class="typing">
           <span></span><span></span><span></span>
         </div>
         <span v-else-if="self || message.type === 'error'" class="plain">{{ message.content }}</span>
@@ -416,16 +437,31 @@ defineOptions({ inheritAttrs: false })
           </svg>
         </button>
         <ul v-if="taOpen" class="wa-list">
-          <li v-for="(item, idx) in toolItems" :key="idx" :class="{ fail: item.ok === false }">
-            <span class="wa-kind">{{ toolLabel(item.tool) }}</span>
-            <a
-              v-if="item.openPath"
-              class="wa-text link"
-              :title="`${item.target}（${t('chat.toolOpenHint')}）`"
-              @click.prevent="openToolPath(item.openPath)"
-            >{{ item.target }}</a>
-            <span v-else-if="item.target" class="wa-text" :title="item.target">{{ item.target }}</span>
-            <span v-if="item.ok === false" class="wa-err">{{ t('chat.toolCallFail') }}</span>
+          <li v-for="(item, idx) in toolItems" :key="idx" :class="{ fail: item.ok === false, 'review-item': item.tool === 'smart_review' }">
+            <template v-if="item.tool === 'smart_review'">
+              <!-- 审批官条目两行：第一行 标签+操作目标，第二行 标签+结论徽标+理由+耗时 -->
+              <div class="review-line">
+                <span class="wa-kind">{{ toolLabel(item.tool) }}</span>
+                <span class="wa-text" :title="item.target">{{ item.target }}</span>
+              </div>
+              <div class="review-line">
+                <span class="wa-kind">{{ toolLabel(item.tool) }}</span>
+                <span class="wa-verdict" :class="reviewVerdict(item).cls">{{ reviewVerdict(item).label }}</span>
+                <span v-if="item.reasonText" class="wa-reason">{{ item.reasonText }}</span>
+                <span v-if="item.costText" class="wa-cost">{{ item.costText }}</span>
+              </div>
+            </template>
+            <template v-else>
+              <span class="wa-kind">{{ toolLabel(item.tool) }}</span>
+              <a
+                v-if="item.openPath"
+                class="wa-text link"
+                :title="`${item.target}（${t('chat.toolOpenHint')}）`"
+                @click.prevent="openToolPath(item.openPath)"
+              >{{ item.target }}</a>
+              <span v-else-if="item.target" class="wa-text" :title="item.target">{{ item.target }}</span>
+              <span v-if="item.ok === false" class="wa-err" :title="item.errorText || undefined">{{ item.errorText || t('chat.toolCallFail') }}</span>
+            </template>
           </li>
         </ul>
       </div>
@@ -621,6 +657,20 @@ defineOptions({ inheritAttrs: false })
         color: #ff9c9c;
       }
 
+      /* 审批官条目：纵向两行（目标行 / 结论行），每行内部仍横向排布 */
+      &.review-item {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 2px;
+
+        .review-line {
+          display: flex;
+          align-items: baseline;
+          gap: 6px;
+          min-width: 0;
+        }
+      }
+
       .wa-kind {
         flex-shrink: 0;
         color: $text-tertiary;
@@ -652,6 +702,36 @@ defineOptions({ inheritAttrs: false })
         min-width: 0;
         word-break: break-all;
         color: #ff9c9c;
+      }
+
+      /* 审批官条目（smart_review）：结论小字着色（不加底色块，避免在折叠条里喧宾夺主） */
+      .wa-verdict {
+        flex-shrink: 0;
+        white-space: nowrap;
+
+        &.allow {
+          color: #7ddc9e;
+        }
+
+        &.deny {
+          color: #ff9c9c;
+        }
+
+        &.user {
+          color: #f2b45c;
+        }
+      }
+
+      .wa-reason {
+        min-width: 0;
+        word-break: break-all;
+        color: $text-secondary;
+      }
+
+      .wa-cost {
+        flex-shrink: 0;
+        color: $text-tertiary;
+        white-space: nowrap;
       }
 
       .ba-shot {
@@ -709,6 +789,46 @@ defineOptions({ inheritAttrs: false })
     background: rgba(250, 81, 81, 0.12);
     border: 1px solid rgba(250, 81, 81, 0.35);
     color: #ff9c9c;
+  }
+
+  /* 引用块：左主题色竖条 + 发送者名 + 原文，约 6 行封顶再多内部滚动 */
+  .quote-block {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 5px 8px;
+    margin-bottom: 6px;
+    border-left: 2px solid $primary-color;
+    border-radius: $radius-sm;
+    background: rgba(var(--c-primary-rgb), 0.08);
+    font-size: $font-size-xs;
+
+    .qb-name {
+      color: $primary-color;
+      font-weight: 500;
+    }
+
+    .qb-text {
+      color: $text-secondary;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 96px;
+      overflow-y: auto;
+    }
+
+    /* 自己的气泡是主题色实底：主题色淡底与主题色字都会被吃掉，改黑色半透明底+白字（同附件处理） */
+    .self & {
+      border-left-color: rgba(255, 255, 255, 0.85);
+      background: rgba(0, 0, 0, 0.18);
+
+      .qb-name {
+        color: rgba(255, 255, 255, 0.95);
+      }
+
+      .qb-text {
+        color: rgba(255, 255, 255, 0.85);
+      }
+    }
   }
 
   .attachments {

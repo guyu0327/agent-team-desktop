@@ -3,11 +3,16 @@ import { ref } from 'vue'
 import { t } from '@/i18n'
 import type { AskRequest } from '@/types'
 import Avatar from './Avatar.vue'
+import { ensureTicker, formatRemaining, remainingSeconds } from '@/utils/countdown'
 
 const props = defineProps<{ ask: AskRequest }>()
 const emit = defineEmits<{ (e: 'answer', ask: AskRequest, text: string): void }>()
 
 const otherText = ref('')
+
+// 秒级心跳驱动等待倒计时（超时服务端按未回答收场）
+ensureTicker()
+const remaining = () => remainingSeconds(props.ask.deadline)
 
 function pick(option: string) {
   emit('answer', props.ask, option)
@@ -25,6 +30,12 @@ function submitOther() {
     <div class="ask-head">
       <Avatar :name="ask.agentName" :size="16" />
       <span class="ask-title">「{{ ask.agentName }}」{{ t('chat.askHint') }}</span>
+      <span
+        v-if="remaining() != null"
+        class="ask-countdown"
+        :class="{ urgent: remaining()! <= 10 }"
+        :title="t('chat.countdownTip')"
+      >{{ formatRemaining(remaining()!) }}</span>
     </div>
     <!-- 问题是不带框的加粗正文，与下方可选的选项行拉开层次 -->
     <div class="ask-question">{{ ask.question }}</div>
@@ -68,6 +79,18 @@ function submitOther() {
     font-size: $font-size-sm;
     font-weight: 600;
     color: $primary-color;
+  }
+
+  .ask-countdown {
+    margin-left: auto;
+    font-size: $font-size-xs;
+    font-variant-numeric: tabular-nums;
+    color: $text-tertiary;
+
+    &.urgent {
+      color: #fa5151;
+      font-weight: 600;
+    }
   }
 }
 

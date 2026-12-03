@@ -4,10 +4,11 @@ import { t } from '@/i18n'
 
 <template>
   <div class="models-placeholder">
+    <!-- 与侧边栏「模型预设」入口同款的芯片造型（此前误用 MCP 的服务器图标，两个空态撞形） -->
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="3" y="4" width="18" height="7" rx="2" />
-      <rect x="3" y="13" width="18" height="7" rx="2" />
-      <path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6" />
+      <rect x="5" y="5" width="14" height="14" rx="2" />
+      <rect x="10" y="10" width="4" height="4" />
+      <path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" />
     </svg>
     <p>{{ t('models.placeholder') }}</p>
   </div>

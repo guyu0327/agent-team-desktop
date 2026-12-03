@@ -4,6 +4,7 @@ import type { ModelPreset } from '@/types'
 import { useAgentStore } from '@/stores/agent'
 import { useModelPresetStore } from '@/stores/modelPreset'
 import { applyModelPresetToAgents } from '@/api/modelPreset'
+import { isChatProtocol } from '@/utils/preset'
 import { alertAction } from '@/composables/confirm'
 import Avatar from '@/components/common/Avatar.vue'
 import { t } from '@/i18n'
@@ -14,7 +15,7 @@ const emit = defineEmits<{ close: []; applied: [count: number] }>()
 const agentStore = useAgentStore()
 const presetStore = useModelPresetStore()
 
-const isImage = props.preset.protocol !== 'openai-chat'
+const isImage = !isChatProtocol(props.preset.protocol)
 
 const selected = ref<Set<string>>(
   new Set(

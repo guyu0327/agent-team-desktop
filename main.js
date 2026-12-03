@@ -220,6 +220,26 @@ function createWindow() {
     return { action: 'deny' }
   })
 
+  // 新窗口之外的第二道防线：当前窗口的页内跳转（消息里的普通 <a href> 链接等）。
+  // 离开应用自身的 http(s) 跳转一律转系统浏览器——既防外部网页把应用窗口整个顶掉，
+  // 也防外部页面加载进我们的窗口（窗口里注入着带本地访问令牌的 API 桥）
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!/^https?:/i.test(url)) return
+    const cur = win.webContents.getURL()
+    let internal = url.startsWith('file://')
+    if (!internal && /^https?:/i.test(cur)) {
+      try {
+        internal = new URL(url).origin === new URL(cur).origin
+      } catch {
+        internal = false
+      }
+    }
+    if (!internal) {
+      e.preventDefault()
+      shell.openExternal(url)
+    }
+  })
+
   // 点关闭按钮先询问：界面就绪后交给前端弹应用内样式的确认框；引导页阶段（后端启动中）直接退出
   win.on('close', (e) => {
     if (quitting) return
@@ -335,6 +355,13 @@ ipcMain.handle('shell:open-path', async (_e, p) => {
   if (typeof p !== 'string' || !p.trim()) return { ok: false, error: '路径为空' }
   const err = await shell.openPath(p)
   return err ? { ok: false, error: err } : { ok: true }
+})
+
+// 在文件管理器中定位文件（高亮显示，如登录态 json）；路径不存在时静默成功由调用方兜底
+ipcMain.handle('shell:show-item', (_e, p) => {
+  if (typeof p !== 'string' || !p.trim()) return { ok: false, error: '路径为空' }
+  shell.showItemInFolder(p)
+  return { ok: true }
 })
 
 // 粘贴附件：File API 区分不了文件夹，由主进程 stat 判定

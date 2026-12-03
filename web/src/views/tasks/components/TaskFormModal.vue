@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { ScheduledTask, TaskDraft } from '@/types'
+import type { Agent, ScheduledTask, TaskDraft } from '@/types'
 import { useAgentStore } from '@/stores/agent'
 import { createTask, updateTask } from '@/api/tasks'
 import { alertAction } from '@/composables/confirm'
 import Avatar from '@/components/common/Avatar.vue'
+import AgentPickerModal from '@/components/common/AgentPickerModal.vue'
 import { t } from '@/i18n'
 
 const props = defineProps<{ task?: ScheduledTask; fixedAgentId?: string }>()
@@ -36,8 +37,33 @@ const autoWrite = ref(props.task ? props.task.autoWrite !== false : true)
 const autoShell = ref(!!props.task?.autoShell)
 const autoBrowser = ref(!!props.task?.autoBrowser)
 
-/** 执行者候选：主导智能体不限身份，任意智能体都能独立执行或建群协作（编排者是会话角色） */
-const executorCandidates = computed(() => agentStore.agents)
+/** 执行者与协作成员都用 AgentPickerModal 弹窗选择，避免智能体过多把表单撑长 */
+const showExecutorPicker = ref(false)
+const showMemberPicker = ref(false)
+
+const selectedAgent = computed(() => agentStore.agents.find((a) => a.id === agentId.value))
+
+const selectedMembers = computed(() =>
+  memberIds.value
+    .map((id) => agentStore.agents.find((a) => a.id === id))
+    .filter((a): a is Agent => !!a),
+)
+
+function removeMember(id: string) {
+  memberIds.value = memberIds.value.filter((m) => m !== id)
+}
+
+function onExecutorPick(id: string) {
+  agentId.value = id
+  // 换执行者后，若原成员列表里恰好有它则剔除（执行者不进协作成员）
+  const idx = memberIds.value.indexOf(id)
+  if (idx >= 0) memberIds.value.splice(idx, 1)
+}
+
+/** 确认协作成员：按通讯录顺序归一化，勾选顺序不影响展示 */
+function onMembersPick(ids: string[]) {
+  memberIds.value = agentStore.agents.filter((a) => ids.includes(a.id)).map((a) => a.id)
+}
 
 function switchMode(m: 'normal' | 'collab') {
   if (props.task || m === mode.value) return
@@ -67,16 +93,6 @@ const KINDS: ScheduledTask['kind'][] = ['once', 'daily', 'weekly', 'interval']
 
 const kindLabel = (k: ScheduledTask['kind']) =>
   ({ once: t('tasks.kindOnce'), daily: t('tasks.kindDaily'), weekly: t('tasks.kindWeekly'), interval: t('tasks.kindInterval') })[k]
-
-const memberCandidates = computed(() =>
-  agentStore.agents.filter((a) => a.id !== agentId.value),
-)
-
-function toggleMember(id: string) {
-  const idx = memberIds.value.indexOf(id)
-  if (idx >= 0) memberIds.value.splice(idx, 1)
-  else memberIds.value.push(id)
-}
 
 function toggleDay(day: string) {
   const idx = daysOfWeek.value.indexOf(day)
@@ -200,43 +216,32 @@ async function save() {
       </div>
 
       <div class="field">
-        <label class="label">{{ t('tasks.agent') }}</label>
-        <div class="agent-list">
-          <button
-            v-for="a in executorCandidates"
-            :key="a.id"
-            type="button"
-            class="agent-row"
-            :class="{ selected: a.id === agentId, disabled: !!props.task && a.id !== agentId }"
-            :disabled="!!props.task"
-            @click="agentId = a.id"
-          >
-            <Avatar :name="a.name" :avatar="a.avatar" :size="28" />
-            <span class="agent-name">{{ a.name }}</span>
-            <span class="check" :class="{ checked: a.id === agentId }">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
-                <path d="m5 12 5 5 9-10" />
-              </svg>
-            </span>
-          </button>
-        </div>
+        <label class="label" title="主导智能体不限身份，任意智能体都能独立执行或建群协作">{{ t('tasks.agent') }}</label>
+        <button type="button" class="picker-trigger" :disabled="!!props.task" @click="showExecutorPicker = true">
+          <template v-if="selectedAgent">
+            <Avatar :name="selectedAgent.name" :avatar="selectedAgent.avatar" :size="20" />
+            <span class="trigger-text">{{ selectedAgent.name }}</span>
+          </template>
+          <span v-else class="trigger-placeholder">{{ t('tasks.agentPh') }}</span>
+        </button>
       </div>
 
-      <div v-if="!props.task && mode === 'collab' && memberCandidates.length > 0" class="field">
+      <div v-if="!props.task && mode === 'collab' && agentStore.agents.length > 1" class="field">
         <label class="label" :title="t('tasks.membersHintCollab')">{{ t('tasks.members') }}</label>
-        <div class="member-chips">
-          <button
-            v-for="a in memberCandidates"
-            :key="a.id"
-            type="button"
-            class="member-chip"
-            :class="{ selected: memberIds.includes(a.id) }"
-            @click="toggleMember(a.id)"
-          >
-            <Avatar :name="a.name" :avatar="a.avatar" :size="20" />
-            {{ a.name }}
-          </button>
-        </div>
+        <button type="button" class="picker-trigger chips" @click="showMemberPicker = true">
+          <template v-if="selectedMembers.length > 0">
+            <span v-for="a in selectedMembers" :key="a.id" class="member-chip">
+              <Avatar :name="a.name" :avatar="a.avatar" :size="20" />
+              <span class="chip-name">{{ a.name }}</span>
+              <span class="chip-x" :title="t('common.remove')" @click.stop="removeMember(a.id)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </span>
+            </span>
+          </template>
+          <span v-else class="trigger-placeholder">{{ t('tasks.membersPh') }}</span>
+        </button>
       </div>
 
       <div class="field">
@@ -338,6 +343,26 @@ async function save() {
       </div>
     </div>
   </div>
+
+  <!-- 执行者单选：即选即关 -->
+  <AgentPickerModal
+    v-if="showExecutorPicker"
+    :title="t('tasks.agent')"
+    :selected-id="agentId"
+    @select="onExecutorPick"
+    @close="showExecutorPicker = false"
+  />
+
+  <!-- 协作成员多选：勾选后底部确定统一提交，执行者不进候选 -->
+  <AgentPickerModal
+    v-if="showMemberPicker"
+    :title="t('tasks.members')"
+    multiple
+    :selected-ids="memberIds"
+    :exclude-ids="agentId ? [agentId] : []"
+    @select-many="onMembersPick"
+    @close="showMemberPicker = false"
+  />
 </template>
 
 <style scoped lang="scss">
@@ -410,85 +435,84 @@ async function save() {
   }
 }
 
-.agent-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: $spacing-sm;
-}
-
-.agent-row {
+.picker-trigger {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: $spacing-sm;
-  padding: 5px 10px;
-  border: 1px solid $border-color;
+  padding: 7px $spacing-md;
   border-radius: $radius-sm;
   background: $bg-input;
   cursor: pointer;
+  text-align: left;
   transition: all $transition-fast;
 
-  &:hover:not(.disabled) {
-    border-color: $primary-color;
+  &:hover:not(:disabled) {
+    outline: 1px solid $primary-color;
   }
 
-  &.disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
+  &:disabled {
+    cursor: default;
   }
 
-  &.selected {
-    border-color: $primary-color;
-  }
-
-  .agent-name {
-    font-size: $font-size-sm;
+  .trigger-text {
+    font-size: $font-size-base;
     color: $text-primary;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .check {
-    display: none;
-    width: 14px;
-    height: 14px;
-    color: $primary-color;
-
-    svg {
-      width: 100%;
-      height: 100%;
-    }
-
-    &.checked {
-      display: flex;
-    }
-  }
-}
-
-.member-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: $spacing-sm;
-}
-
-.member-chip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px 4px 4px;
-  border: 1px solid $border-color;
-  border-radius: 999px;
-  background: $bg-input;
-  color: $text-secondary;
-  font-size: $font-size-xs;
-  cursor: pointer;
-  transition: all $transition-fast;
-
-  &:hover {
-    border-color: $text-tertiary;
+  .trigger-placeholder {
+    font-size: $font-size-base;
+    color: $text-tertiary;
   }
 
-  &.selected {
-    border-color: $primary-color;
-    color: $primary-color;
+  /* 成员胶囊模式：已选成员头像+名字+×移除，点空白处再开弹窗 */
+  &.chips {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .member-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px 3px 4px;
+    border-radius: 999px;
     background: rgba(var(--c-primary-rgb), 0.08);
+    color: $text-primary;
+    font-size: $font-size-xs;
+    user-select: none;
+
+    .chip-name {
+      max-width: 120px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .chip-x {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      color: $text-tertiary;
+      cursor: pointer;
+      transition: all $transition-fast;
+
+      svg {
+        width: 10px;
+        height: 10px;
+      }
+
+      &:hover {
+        background: $bg-hover;
+        color: $text-primary;
+      }
+    }
   }
 }
 

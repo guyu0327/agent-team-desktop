@@ -1,12 +1,13 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { t } from '@/i18n'
-import type { AskRequest, Attachment, Conversation, Message, OpRequest } from '@/types'
+import type { AskRequest, Attachment, Conversation, Message, MessageQuote, OpRequest, PlanRequest, RoundStats } from '@/types'
 import {
   addMembers,
   answerAsk,
   archiveConversation as apiArchive,
   createGroup as apiCreateGroup,
+  answerPlan,
   createSingle,
   decideOperation,
   deleteConversation,
@@ -22,8 +23,10 @@ import {
   sendMessageStream,
   setConversationHost,
   setConversationMode,
+  setPlanConfirm,
   subscribeConversationEvents,
 } from '@/api/conversation'
+import { deadlineOf } from '@/utils/countdown'
 import type { BrowseActivityEvent, SendStreamHandlers, ToolActivityEvent, WebActivityEvent } from '@/api/conversation'
 import { useAgentStore } from '@/stores/agent'
 
@@ -62,8 +65,12 @@ export const useConversationStore = defineStore('conversation', () => {
   const toolActivityByConv = ref<Record<string, ToolActivityEvent | null>>({})
   /** 会话 -> 待用户决定的受控操作审批请求（智能体调用 write/edit/execute 时产生） */
   const opRequestsByConv = ref<Record<string, OpRequest[]>>({})
+  /** 会话 -> 最近一轮回复的统计（done 事件携带，消息区底部浅色一行；下一轮发送时清除） */
+  const roundStatsByConv = ref<Record<string, RoundStats | undefined>>({})
   /** 会话 -> 待回答的智能体提问（ask_user，逐个弹卡；回答后移除，AI 继续该回合） */
   const asksByConv = ref<Record<string, AskRequest[]>>({})
+  /** 会话 -> 待决定的任务计划卡（submit_plan，批准/取消后协作才推进；终止时后端按取消唤醒并关闭） */
+  const planRequestsByConv = ref<Record<string, PlanRequest[]>>({})
   /** 会话 -> 即将发言的智能体（reply_pending 到 reply_start 的思考窗口，独立思考条据此显示是谁） */
   const pendingReplyByConv = ref<Record<string, string>>({})
   /** 会话 -> 思考过程流文本（thinking_delta，气泡未打开的思考窗口期在思考条内展示；reply_start/回合结束清除；不落库不重放） */
@@ -74,8 +81,8 @@ export const useConversationStore = defineStore('conversation', () => {
   const activeMsgIdByConv = ref<Record<string, string>>({})
   /** 消息 -> 思考过程流文本（占位气泡已打开的思考窗口在气泡内展示；首个正文增量/回合结束清除） */
   const thinkingByMsg = ref<Record<string, string>>({})
-  /** 会话 -> 最近一轮注入模型的上下文字符量与压缩预算（context_size 事件回合开始时推送，输入区指示条显示；进入/刷新会话时由 refreshContextSize 重算） */
-  const contextSizeByConv = ref<Record<string, { chars: number; budget: number; fixed: number; compressible: number }>>({})
+  /** 会话 -> 最近一轮注入模型的上下文分项与压缩预算（context_size 事件回合开始时推送，输入区圆片/明细面板显示；进入/刷新会话时由 refreshContextSize 重算） */
+  const contextSizeByConv = ref<Record<string, { chars: number; budget: number; sys?: number; tools?: number; msgs?: number }>>({})
   /** 会话 -> 正在压缩上下文（compress_start 到 compress_end，上下文指示条上转圈） */
   const compressingByConv = ref<Record<string, boolean>>({})
   /** 会话 -> 最近一次压缩失败原因（compress_end ok=false 带回，指示条红色叹号点击可看） */
@@ -123,22 +130,31 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   function pendingOpRequests(conversationId: string): OpRequest[] {
-    return opRequestsByConv.value[conversationId] ?? []
+    // 已过截止时刻的卡片不再展示（服务端已按拒绝收场，回合收尾即同步清理）
+    return (opRequestsByConv.value[conversationId] ?? []).filter(
+      (r) => !r.deadline || r.deadline > Date.now(),
+    )
   }
 
   function onOpRequest(e: OpRequest) {
     const list = opRequestsByConv.value[e.conversationId] ?? []
-    if (!list.some((r) => r.requestId === e.requestId)) list.push(e)
+    if (!list.some((r) => r.requestId === e.requestId)) {
+      list.push({ ...e, deadline: deadlineOf(e.waitSeconds) ?? undefined })
+    }
     opRequestsByConv.value[e.conversationId] = list
   }
 
   function pendingAsks(conversationId: string): AskRequest[] {
-    return asksByConv.value[conversationId] ?? []
+    return (asksByConv.value[conversationId] ?? []).filter(
+      (a) => !a.deadline || a.deadline > Date.now(),
+    )
   }
 
   function onAskUser(e: AskRequest) {
     const list = asksByConv.value[e.conversationId] ?? []
-    if (!list.some((a) => a.requestId === e.requestId)) list.push(e)
+    if (!list.some((a) => a.requestId === e.requestId)) {
+      list.push({ ...e, deadline: deadlineOf(e.waitSeconds) ?? undefined })
+    }
     asksByConv.value[e.conversationId] = list
   }
 
@@ -161,6 +177,35 @@ export const useConversationStore = defineStore('conversation', () => {
 
   function clearAsks(conversationId: string) {
     delete asksByConv.value[conversationId]
+  }
+
+  function onPlanRequest(e: PlanRequest) {
+    const list = planRequestsByConv.value[e.conversationId] ?? []
+    if (!list.some((p) => p.requestId === e.requestId)) list.push(e)
+    planRequestsByConv.value[e.conversationId] = list
+  }
+
+  function pendingPlans(conversationId: string): PlanRequest[] {
+    return (planRequestsByConv.value[conversationId] ?? []).filter(
+      (p) => !p.deadline || p.deadline > Date.now(),
+    )
+  }
+
+  /** 计划卡决定：批准/取消都本地关卡（服务端已唤醒等待；未命中=已超时或已终止，同样关卡） */
+  async function answerPlanAction(conversationId: string, requestId: string, decision: 'approve' | 'cancel') {
+    try {
+      await answerPlan(requestId, decision)
+    } catch {
+      /* 决定已提交失败也关卡：后端超时会按取消收场 */
+    }
+    const list = planRequestsByConv.value[conversationId] ?? []
+    planRequestsByConv.value[conversationId] = list.filter((p) => p.requestId !== requestId)
+  }
+
+  async function setPlanConfirmAction(conversationId: string, enabled: boolean) {
+    await setPlanConfirm(conversationId, enabled)
+    const conv = findConv(conversationId)
+    if (conv) conv.planConfirm = enabled
   }
 
   /**
@@ -277,12 +322,12 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
-  function sendMessage(content: string, attachments: Attachment[] = []): Promise<void> {
+  function sendMessage(content: string, attachments: Attachment[] = [], quote?: MessageQuote | null): Promise<void> {
     const conversationId = activeId.value
     if (!conversationId) return Promise.resolve()
     // 插话语义：回复进行中也立即发送，后端决定开新轮还是插话（原 sendQueue 静默排队已删——
     // 排队消息会在上一轮结束/终止后才突然冒出来，且只存在内存里、关窗即丢）
-    return doSend(conversationId, content, attachments)
+    return doSend(conversationId, content, attachments, quote)
   }
 
   /** 一轮流式回复的公共事件处理：本地发送（doSend）与任务扇出订阅（watchConversation）共用 */
@@ -404,6 +449,7 @@ export const useConversationStore = defineStore('conversation', () => {
       },
       onOpRequest: (e) => onOpRequest(e),
       onAskUser: (e) => onAskUser(e),
+      onPlanRequest: (e) => onPlanRequest(e),
       onReplyPending: (e) => {
         pendingReplyByConv.value[e.conversationId] = e.agentId
       },
@@ -432,6 +478,12 @@ export const useConversationStore = defineStore('conversation', () => {
         browseCids.add(e.conversationId)
       },
       onToolActivity: (e) => {
+        // 审批官结论不进实时条（end 带 ok=false 会被通用文案显示成「执行失败」造成误导）：
+        // start 正常转圈提示，end 直接收起——结论折叠条随下一条发言消息持久化出现
+        if (e.tool === 'smart_review' && e.phase === 'end') {
+          delete toolActivityByConv.value[e.conversationId]
+          return
+        }
         toolActivityByConv.value[e.conversationId] = e
         toolCids.add(e.conversationId)
       },
@@ -439,8 +491,9 @@ export const useConversationStore = defineStore('conversation', () => {
         contextSizeByConv.value[e.conversationId] = {
           chars: e.chars,
           budget: e.budget,
-          fixed: e.fixed,
-          compressible: e.compressible,
+          sys: e.sys,
+          tools: e.tools,
+          msgs: e.msgs,
         }
       },
       onCompressStart: (e) => {
@@ -472,6 +525,9 @@ export const useConversationStore = defineStore('conversation', () => {
       for (const cid of webCids) delete webActivityByConv.value[cid]
       for (const cid of browseCids) delete browseActivityByConv.value[cid]
       for (const cid of toolCids) delete toolActivityByConv.value[cid]
+      // 计划卡：回合收尾（正常结束/终止）时后端已按决定或取消收场，这里同步关卡
+      for (const cid of typingCids) delete planRequestsByConv.value[cid]
+      for (const cid of coordCids) delete planRequestsByConv.value[cid]
       // 压缩转圈不在此清：后台压缩比回合长寿，转圈跟随压缩全程（compress_start → compress_end），
       // 提前清会让「转圈变红叹号」断档；回合结束的清理交给 compress_end 事件本身
       // 回合结束即重算上下文指示：AI 回复此刻已落库、注入量已变，不等刷新/切换会话
@@ -501,20 +557,23 @@ export const useConversationStore = defineStore('conversation', () => {
     return { handlers, finish }
   }
 
-  async function doSend(conversationId: string, content: string, attachments: Attachment[]) {
+  async function doSend(conversationId: string, content: string, attachments: Attachment[], quote?: MessageQuote | null) {
     const { handlers, finish } = streamHandlers(conversationId)
     // 插话回执流（done 带 interjected:true）：消息已落库并扇出，主轮仍在流式——只补列表与
     // 指示条刷新，不动主轮的思考/接龙状态（收尾由主轮自己的 finish 负责），清了会半路掐灭指示条
     let interjected = false
     handlers.onDone = (e) => {
       if (e?.interjected) interjected = true
+      if (e?.roundStats) roundStatsByConv.value[conversationId] = e.roundStats
     }
     activeSendConvs.add(conversationId)
+    // 新一轮开始：清掉上一轮的统计行，等本轮 done 带回新数据
+    delete roundStatsByConv.value[conversationId]
     try {
       // 思考中状态从发出消息即开始（此前要到 reply_start 才置位，而 reply_start 与首个
       // 文本增量几乎同时到达，动画基本不可见），直到本轮流式回复结束由 finally 清理
       typingByConv.value[conversationId] = true
-      await sendMessageStream(conversationId, content, handlers, attachments)
+      await sendMessageStream(conversationId, content, handlers, attachments, quote)
     } finally {
       activeSendConvs.delete(conversationId)
       if (interjected) {
@@ -538,8 +597,9 @@ export const useConversationStore = defineStore('conversation', () => {
       contextSizeByConv.value[e.conversationId] = {
         chars: e.chars,
         budget: e.budget,
-        fixed: e.fixed,
-        compressible: e.compressible,
+        sys: e.sys,
+        tools: e.tools,
+        msgs: e.msgs,
       }
     } catch {
       /* 预设缺失/会话异常等场景忽略 */
@@ -550,11 +610,40 @@ export const useConversationStore = defineStore('conversation', () => {
    * 常驻订阅会话的扇出事件：定时任务触发的回合没有任何本地发送方，
    * 正在查看该会话的前端靠它实时看到流式输出。返回取消订阅函数。
    */
+  /** 活跃订阅表：回合进行期间跨会话切换保活，增量（正文/思考/工具活动）持续进 store，切回来内容不丢 */
+  const watchers = new Map<string, () => void>()
+
+  /** 回合是否仍在进行（判定订阅保活/释放） */
+  function roundActive(conversationId: string): boolean {
+    return (
+      activeSendConvs.has(conversationId) ||
+      !!orchestratingByConv.value[conversationId] ||
+      !!discussingByConv.value[conversationId] ||
+      !!typingByConv.value[conversationId] ||
+      !!pendingReplyByConv.value[conversationId] ||
+      !!activeMsgIdByConv.value[conversationId] ||
+      !!compressingByConv.value[conversationId] ||
+      !!imageGenByConv.value[conversationId]
+    )
+  }
+
+  /** 释放会话订阅；回合仍在进行时保留（增量继续积累，切回来不丢内容） */
+  function releaseWatch(conversationId: string) {
+    if (roundActive(conversationId)) return
+    const stop = watchers.get(conversationId)
+    if (stop) {
+      watchers.delete(conversationId)
+      stop()
+    }
+  }
+
   function watchConversation(conversationId: string): () => void {
-    // 重挂载（切走再切回）时先清掉上一订阅可能残留的会话状态：后端会在注册观察者时
-    // 重放仍在进行的协作与流中回复；回合已结束则保持干净，避免残留的协作条/思考指示。
-    // 但本地发送回合（POST 响应流）在途时不能清：它不向观察者扇出、没有重放，
-    // 思考条/头像/流式气泡的状态由响应流在 store 里实时维护，清掉就永远丢失了
+    // 幂等：该会话已在订阅中（跨切换保活）直接复用，避免重复事件与状态清理误伤
+    if (watchers.has(conversationId)) {
+      return () => releaseWatch(conversationId)
+    }
+    // 新订阅且回合状态可能残留（本地发送回合在途时不能清：它不向观察者扇出、没有重放，
+    // 思考条/头像/流式气泡的状态由响应流在 store 里实时维护，清掉就永远丢失了）
     if (!activeSendConvs.has(conversationId)) {
       delete orchestratingByConv.value[conversationId]
       delete discussingByConv.value[conversationId]
@@ -567,10 +656,16 @@ export const useConversationStore = defineStore('conversation', () => {
       for (const m of messagesMap.value[conversationId] ?? []) delete thinkingByMsg.value[m.id]
     }
     const { handlers, finish } = streamHandlers(conversationId)
-    // 回合结束（done 事件）才做收尾清理；取消订阅≠回合结束，切走时协作可能仍在进行
-    handlers.onDone = () => finish().catch(() => {})
+    // 回合结束（done 事件）才做收尾清理；非当前查看的会话顺手释放保活订阅，
+    // 正在查看的保持订阅（定时任务等后续触发仍实时扇出）
+    handlers.onDone = (e) => {
+      if (e?.roundStats) roundStatsByConv.value[conversationId] = e.roundStats
+      finish().catch(() => {})
+      if (activeId.value !== conversationId) releaseWatch(conversationId)
+    }
     const stop = subscribeConversationEvents(conversationId, handlers)
-    return () => stop()
+    watchers.set(conversationId, stop)
+    return () => releaseWatch(conversationId)
   }
 
   async function togglePinned(conversationId: string) {
@@ -690,6 +785,12 @@ export const useConversationStore = defineStore('conversation', () => {
     findConv,
     typingByConv,
     isTyping,
+    roundStatsByConv,
+    planRequestsByConv,
+    pendingPlans,
+    answerPlanAction,
+    setPlanConfirm: setPlanConfirmAction,
+    releaseWatch,
     chatDraftByConv,
     setChatDraft,
     imageGenByConv,

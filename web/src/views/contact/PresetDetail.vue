@@ -7,6 +7,7 @@ import { alertAction, confirmAction } from '@/composables/confirm'
 import { showToast } from '@/composables/toast'
 import Avatar from '@/components/common/Avatar.vue'
 import ApplyAgentsDialog from './ApplyAgentsDialog.vue'
+import { isChatProtocol } from '@/utils/preset'
 import { t } from '@/i18n'
 
 const props = defineProps<{ id: string }>()
@@ -31,12 +32,14 @@ watch(
 
 const PROTOCOL_LABELS = computed<Record<string, string>>(() => ({
   'openai-chat': t('models.protocolChat'),
+  'anthropic-chat': t('models.protocolAnthropic'),
+  'gemini-chat': t('models.protocolGemini'),
   'dashscope-image': t('models.protocolDashscope'),
   'openai-image': t('models.protocolOpenaiImage'),
   'siliconflow-image': t('models.protocolSiliconflow'),
 }))
 
-const isImage = computed(() => !!preset.value && preset.value.protocol !== 'openai-chat')
+const isImage = computed(() => !!preset.value && !isChatProtocol(preset.value.protocol))
 
 const metaRows = computed(() => {
   const p = preset.value
@@ -47,6 +50,7 @@ const metaRows = computed(() => {
     { label: t('models.keyLabel'), value: p.hasKey ? t('models.keyConfigured') : t('models.keyMissing'), warn: !p.hasKey },
   ]
   if (p.protocol === 'openai-chat') {
+    // reasoning_effort 是 OpenAI 规范参数，仅该格式展示；其余格式不发送
     const effort = p.reasoningEffort ?? ''
     const labels: Record<string, string> = {
       low: t('presetForm.reasoningLow'),

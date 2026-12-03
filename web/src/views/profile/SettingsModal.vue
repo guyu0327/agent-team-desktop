@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { getWorkspaceSettings, updateWorkspaceSettings } from '@/api/settings'
+import { getWorkspaceSettings, updateWorkspaceSettings, getWorkspaceMigrateProgress, type WorkspaceMigrateProgress } from '@/api/settings'
 import { getCoordinationLimits, updateCoordinationLimits } from '@/api/settings'
 import { getContextCompression, updateContextCompression } from '@/api/settings'
 import { getBrowserSettings, updateBrowserSettings } from '@/api/settings'
@@ -26,6 +26,7 @@ import { startTour } from '@/composables/tutorial'
 import { useMusicDance } from '@/composables/musicDance'
 import ChangelogModal from './ChangelogModal.vue'
 import LogsModal from './LogsModal.vue'
+import StorageModal from './StorageModal.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -40,6 +41,21 @@ const extraDirs = ref<string[]>([])
 const saving = ref(false)
 const resetting = ref(false)
 const feedback = ref<{ ok: boolean; text: string } | null>(null)
+
+// 工作区迁移：后台线程执行，这里轮询进度；期间全屏锁定防止用户乱动
+const migrating = ref(false)
+const migrateInfo = ref<WorkspaceMigrateProgress | null>(null)
+
+const migratePct = computed(() => {
+  const p = migrateInfo.value
+  if (!p || p.totalBytes <= 0) return 0
+  return Math.min(100, Math.round((p.copiedBytes / p.totalBytes) * 100))
+})
+
+function fmtMb(n: number): string {
+  if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
 
 // 最近一次生效的值：保存/加载后更新，用于判定「已修改」才显示保存重置按钮
 const savedRoot = ref('')
@@ -120,26 +136,21 @@ async function saveLimits() {
 const launchAtLogin = ref(false)
 const launchBusy = ref(false)
 
-const compressionEnabled = ref(true)
-/** 预算以 K 字符为单位（后端存字符数，UI 层 ×1000 换算），范围 20-500 */
-const compressionBudget = ref(50)
-const savedCompressionEnabled = ref(true)
-const savedCompressionBudget = ref(50)
+/** 预算以 K tokens 为单位（后端存 token 数，UI 层 ×1000 换算），范围 50-1000；压缩强制常开、无开关 */
+const compressionBudget = ref(100)
+const savedCompressionBudget = ref(100)
 const compressionSaving = ref(false)
 const compressionFeedback = ref<{ ok: boolean; text: string } | null>(null)
 
-const compressionDirty = computed(
-  () => compressionEnabled.value !== savedCompressionEnabled.value || compressionBudget.value !== savedCompressionBudget.value,
-)
+const compressionDirty = computed(() => compressionBudget.value !== savedCompressionBudget.value)
 
 function resetCompression() {
-  compressionEnabled.value = savedCompressionEnabled.value
   compressionBudget.value = savedCompressionBudget.value
 }
 
 async function saveCompression() {
   const budgetK = Math.floor(Number(compressionBudget.value))
-  if (!Number.isFinite(budgetK) || budgetK < 20 || budgetK > 500) {
+  if (!Number.isFinite(budgetK) || budgetK < 50 || budgetK > 1000) {
     compressionFeedback.value = { ok: false, text: t('settings.compressionInvalid') }
     return
   }
@@ -147,11 +158,11 @@ async function saveCompression() {
   compressionSaving.value = true
   compressionFeedback.value = null
   try {
-    const s = await updateContextCompression(compressionEnabled.value, budgetK * 1000)
-    compressionEnabled.value = s.enabled
-    compressionBudget.value = s.budgetChars
-    savedCompressionEnabled.value = s.enabled
-    savedCompressionBudget.value = s.budgetChars
+    const s = await updateContextCompression(true, budgetK * 1000)
+    // 输入框按 K 显示,后端存字符数——回显须除回 1000,否则保存后数字凭空乘一千
+    const savedK = Math.round(s.budgetChars / 1000)
+    compressionBudget.value = savedK
+    savedCompressionBudget.value = savedK
     compressionFeedback.value = { ok: true, text: t('settings.compressionSaved') }
   } catch (e) {
     compressionFeedback.value = { ok: false, text: e instanceof Error ? e.message : t('settings.saveFailed') }
@@ -241,6 +252,7 @@ function selectLang(l: AppLang) {
 
 const showChangelog = ref(false)
 const showLogs = ref(false)
+const showStorage = ref(false)
 
 // 可折叠分区（系统设置/数据管理/关于常显），默认全部收起
 // 可折叠分区（手风琴：同时只展开一个；数据管理/关于常显），默认展开系统设置
@@ -327,9 +339,7 @@ onMounted(async () => {
   }
   try {
     const c = await getContextCompression()
-    compressionEnabled.value = c.enabled
     compressionBudget.value = Math.round(c.budgetChars / 1000)
-    savedCompressionEnabled.value = c.enabled
     savedCompressionBudget.value = Math.round(c.budgetChars / 1000)
   } catch (e) {
     compressionFeedback.value = { ok: false, text: e instanceof Error ? e.message : t('settings.loadFailed') }
@@ -355,20 +365,73 @@ onMounted(async () => {
 })
 
 async function save() {
-  if (saving.value) return
+  if (saving.value || migrating.value) return
   saving.value = true
   feedback.value = null
   try {
-    const s = await updateWorkspaceSettings(root.value.trim(), extraDirs.value)
-    root.value = s.root
-    extraDirs.value = [...s.extraDirs]
-    savedRoot.value = s.root
-    savedDirs.value = [...s.extraDirs]
-    feedback.value = { ok: true, text: t('settings.saved') }
+    const nextRoot = root.value.trim()
+    // 主目录变更时让用户决定：把旧工作区内容迁到新目录，还是只切换目录（旧文件留在原地）
+    let migrate = false
+    if (nextRoot !== savedRoot.value.trim()) {
+      migrate = await confirmAction({
+        title: t('settings.migrateTitle'),
+        message: t('settings.migrateMsg'),
+        confirmText: t('settings.migrateYes'),
+        cancelText: t('settings.migrateNo'),
+      })
+    }
+    const s = await updateWorkspaceSettings(nextRoot, extraDirs.value, migrate)
+    if (migrate) {
+      // 迁移在服务端后台执行：轮询进度并锁定界面，完成后重新拉取生效值（root 已被迁移线程切换）
+      migrating.value = true
+      await pollMigrate()
+      const fresh = await getWorkspaceSettings()
+      root.value = fresh.root
+      extraDirs.value = [...fresh.extraDirs]
+      savedRoot.value = fresh.root
+      savedDirs.value = [...fresh.extraDirs]
+      feedback.value = { ok: true, text: t('settings.savedMigrated') }
+    } else {
+      root.value = s.root
+      extraDirs.value = [...s.extraDirs]
+      savedRoot.value = s.root
+      savedDirs.value = [...s.extraDirs]
+      feedback.value = { ok: true, text: t('settings.saved') }
+    }
   } catch (e) {
     feedback.value = { ok: false, text: e instanceof Error ? e.message : t('settings.saveFailed') }
+    try {
+      const fresh = await getWorkspaceSettings()
+      root.value = fresh.root
+      extraDirs.value = [...fresh.extraDirs]
+      savedRoot.value = fresh.root
+      savedDirs.value = [...fresh.extraDirs]
+    } catch {
+      /* 拉取失败保留现值 */
+    }
   } finally {
     saving.value = false
+    migrating.value = false
+    migrateInfo.value = null
+  }
+}
+
+/** 轮询迁移进度直到完成或失败；偶发的轮询失败连续多次才放弃（避免一次抖动误报错） */
+async function pollMigrate() {
+  let misses = 0
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 400))
+    let p: WorkspaceMigrateProgress
+    try {
+      p = await getWorkspaceMigrateProgress()
+      misses = 0
+    } catch {
+      if (++misses > 10) throw new Error(t('settings.migrateFailed'))
+      continue
+    }
+    migrateInfo.value = p
+    if (p.failed) throw new Error(`${t('settings.migrateFailed')}${p.error ? '：' + p.error : ''}`)
+    if (!p.running) return
   }
 }
 
@@ -545,8 +608,22 @@ function replayTour() {
     class="modal-overlay"
     @pointerdown="maskDown = $event.target === $event.currentTarget"
     @pointerup="maskUp = $event.target === $event.currentTarget"
-    @click.self="maskDown && maskUp && emit('close')"
+    @click.self="maskDown && maskUp && !migrating && emit('close')"
   >
+    <!-- 工作区迁移中：全屏锁定，显示实时进度，迁移结束前不可关闭/操作 -->
+    <div v-if="migrating" class="migrate-overlay">
+      <div class="migrate-card">
+        <h3 class="migrate-title">{{ t('settings.migrateRunning') }}</h3>
+        <div class="migrate-bar">
+          <span class="migrate-fill" :style="{ width: `${migratePct}%` }" />
+        </div>
+        <p v-if="migrateInfo && migrateInfo.totalBytes > 0" class="migrate-text">
+          {{ t('settings.migrateProgress', { done: fmtMb(migrateInfo.copiedBytes), total: fmtMb(migrateInfo.totalBytes), pct: migratePct }) }}
+        </p>
+        <p v-else class="migrate-text">{{ t('settings.migrateSizing') }}</p>
+        <p class="migrate-hint">{{ t('settings.migrateHint') }}</p>
+      </div>
+    </div>
     <div ref="cardEl" class="settings-card">
       <h2 class="title">{{ t('settings.title') }}</h2>
 
@@ -632,6 +709,7 @@ function replayTour() {
               <span class="dir-path" :title="root">{{ root || t('settings.rootPlaceholder') }}</span>
               <button class="row-btn" :disabled="!root.trim()" @click="openDir(root.trim())">{{ t('common.open') }}</button>
               <button class="row-btn" @click="browseRoot">{{ t('settings.modify') }}</button>
+              <button class="row-btn" @click="showStorage = true">{{ t('settings.manage') }}</button>
             </div>
           </div>
 
@@ -773,12 +851,7 @@ function replayTour() {
           </svg>
         </h3>
         <div v-show="openSection === 'compression'" class="section-body">
-          <button class="setting-row" @click="compressionEnabled = !compressionEnabled">
-            <span class="row-info">
-              <span class="row-name" :title="t('settings.compressionEnabledDesc')">{{ t('settings.compressionEnabled') }}</span>
-            </span>
-            <span class="switch" :class="{ on: compressionEnabled }"><span class="knob"></span></span>
-          </button>
+          <p class="compression-always">{{ t('settings.compressionAlwaysOn') }}</p>
 
           <div class="field">
             <label class="label">{{ t('settings.compressionBudget') }}</label>
@@ -786,9 +859,8 @@ function replayTour() {
               v-model.number="compressionBudget"
               class="input"
               type="number"
-              min="20"
-              max="500"
-              :disabled="!compressionEnabled"
+              min="50"
+              max="1000"
               :placeholder="t('settings.compressionBudgetPlaceholder')"
             />
           </div>
@@ -905,6 +977,7 @@ function replayTour() {
 
     <ChangelogModal v-if="showChangelog" @close="showChangelog = false" />
     <LogsModal v-if="showLogs" @close="showLogs = false" />
+    <StorageModal v-if="showStorage" @close="showStorage = false" />
   </div>
 </template>
 
@@ -917,6 +990,60 @@ function replayTour() {
   align-items: center;
   justify-content: center;
   z-index: 100;
+}
+
+// 工作区迁移进度浮层：全屏锁定，压过包括文件管理在内的所有弹窗
+.migrate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.migrate-card {
+  width: 360px;
+  background: $bg-panel;
+  border-radius: $radius-lg;
+  box-shadow: $shadow-md;
+  padding: $spacing-xl;
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-md;
+}
+
+.migrate-title {
+  font-size: $font-size-lg;
+  font-weight: 600;
+  color: $text-primary;
+}
+
+.migrate-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: $bg-input;
+  overflow: hidden;
+
+  .migrate-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: $primary-color;
+    transition: width 0.3s ease;
+  }
+}
+
+.migrate-text {
+  font-size: $font-size-sm;
+  color: $text-secondary;
+}
+
+.migrate-hint {
+  font-size: $font-size-xs;
+  color: $text-tertiary;
+  line-height: 1.5;
 }
 
 .settings-card {
@@ -1078,6 +1205,14 @@ function replayTour() {
   &.on .knob {
     transform: translateX(18px);
   }
+}
+
+// 压缩强制常开的说明行（开关已移除）
+.compression-always {
+  margin: 0 0 $spacing-md;
+  font-size: $font-size-xs;
+  line-height: 1.5;
+  color: $text-tertiary;
 }
 
 .field {

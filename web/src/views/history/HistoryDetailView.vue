@@ -2,12 +2,13 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { Agent, Conversation, Message } from '@/types'
-import { listMessages } from '@/api/conversation'
+import { forkConversation, getRoundStats, listMessages, markRead } from '@/api/conversation'
 import { getQqStatus, type QqStatus } from '@/api/qq'
 import { restoreArchivedTask } from '@/api/tasks'
 import { useHistoryStore } from '@/stores/history'
 import { useAgentStore } from '@/stores/agent'
 import { useUserStore } from '@/stores/user'
+import { useConversationStore } from '@/stores/conversation'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import { showToast } from '@/composables/toast'
 import { useQuestionNav } from '@/composables/questionNav'
@@ -15,6 +16,8 @@ import MessageBubble from '@/components/common/MessageBubble.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import { copyImage, copyText } from '@/utils/clipboard'
 import { formatDividerTime } from '@/utils/time'
+import { formatRoundStats } from '@/utils/roundStats'
+import type { RoundStats } from '@/types'
 import { exportConversation } from '@/utils/chatExport'
 import { channelConversation } from '@/utils/conversationName'
 import { QQ_AVATAR } from '@/constants/channelAvatars'
@@ -26,6 +29,7 @@ const router = useRouter()
 const historyStore = useHistoryStore()
 const agentStore = useAgentStore()
 const userStore = useUserStore()
+const conversationStore = useConversationStore()
 
 const DIVIDER_GAP = 5 * 60 * 1000
 const PAGE_SIZE = 50
@@ -34,6 +38,8 @@ const messages = ref<Message[]>([])
 const hasMore = ref(false)
 const loadingMore = ref(false)
 const restoring = ref(false)
+/** 回合统计（按本轮最后一条消息 id 索引，消息下浅色一行展示） */
+const statsByMsgId = ref<Record<string, RoundStats>>({})
 
 const conv = computed<Conversation | undefined>(() => historyStore.archived.find((c) => c.id === props.id))
 
@@ -57,7 +63,9 @@ const title = computed(() => {
   if (conv.value.category === 'task') return conv.value.name || t('history.taskTag')
   if (conv.value.type === 'group') return conv.value.name || t('history.group')
   const agent = conv.value.agentId ? agentStore.getById(conv.value.agentId) : undefined
-  return agent?.name ?? t('common.deletedAgent')
+  const base = agent?.name ?? t('common.deletedAgent')
+  // 单聊标题是智能体名，分叉标号要手动带上（群聊/任务名的会话名里已含标号后缀）
+  return conv.value.forkLabel ? `${base}（${t('conv.forkTagLabel', { n: conv.value.forkLabel })}）` : base
 })
 
 /** 归档标签：任务归档与普通归档区分 */
@@ -78,6 +86,28 @@ async function load() {
   } catch {
     messages.value = []
     hasMore.value = false
+  }
+  loadRoundStats()
+  // 历史详情同样算「已读」：打开即清掉该归档会话的未读红点（此前查看不清，未读永远去不掉）
+  markRead(props.id)
+    .then(() => {
+      const item = historyStore.archived.find((x) => x.id === props.id)
+      if (item) item.unreadCount = 0
+    })
+    .catch(() => {})
+}
+
+/** 回合统计按 lastMessageId 挂到对应轮次末尾（done 时最后一条消息），失败静默 */
+async function loadRoundStats() {
+  try {
+    const list = await getRoundStats(props.id)
+    const map: Record<string, RoundStats> = {}
+    for (const s of list) {
+      if (s.lastMessageId && !map[s.lastMessageId]) map[s.lastMessageId] = s
+    }
+    statsByMsgId.value = map
+  } catch {
+    statsByMsgId.value = {}
   }
 }
 
@@ -247,6 +277,8 @@ const moreItems = computed(() => {
   if (c.category === 'task') items.push({ key: 'restore-task', label: t('history.restoreTask') })
   else if (c.channel !== 'wechat' && c.channel !== 'qq')
     items.push({ key: 'continue', label: restoring.value ? t('history.restoring') : t('history.continueChat') })
+  if (c.channel !== 'wechat' && c.channel !== 'qq')
+    items.push({ key: 'fork', label: t('chat.forkWhole') })
   items.push({ key: 'export', label: t('chat.exportChat') })
   items.push({ key: 'delete', label: t('common.delete'), danger: true })
   return items
@@ -259,8 +291,21 @@ function openMore(e: MouseEvent) {
 async function onMoreSelect(key: string) {
   if (key === 'restore-task') await restoreTask()
   else if (key === 'continue') await continueChat()
+  else if (key === 'fork') await forkAll()
   else if (key === 'export') await exportChat()
   else if (key === 'delete') await removeHistory()
+}
+
+/** 整卷分叉：复制全部内容为全新活跃会话，原归档不动，跳转到新会话继续 */
+async function forkAll() {
+  try {
+    const fresh = await forkConversation(props.id)
+    showToast(t('chat.forkCreated'))
+    await conversationStore.loadConversations()
+    router.push(`/chat/${fresh.id}`)
+  } catch (e) {
+    alertAction(e instanceof Error ? e.message : t('common.opFailed'))
+  }
 }
 
 // 消息气泡右键菜单（与聊天页一致）：右键点在气泡内图片上时额外提供复制图片
@@ -334,6 +379,9 @@ async function onMsgCtxSelect(key: string) {
             @bubble-menu="openMsgCtx($event, msg)"
             @avatar-open="openAgentProfile(msg)"
           />
+          <div v-if="statsByMsgId[msg.id]" class="round-stats-line">
+            {{ formatRoundStats(statsByMsgId[msg.id]) }}
+          </div>
         </template>
         <div v-if="messages.length === 0" class="empty">{{ t('history.noMessages') }}</div>
       </div>
@@ -506,6 +554,16 @@ async function onMsgCtxSelect(key: string) {
   padding: 2px 12px;
   text-align: center;
   word-break: break-all;
+}
+
+/* 回合统计行：居中浅色一行缀在对应轮次末尾 */
+.round-stats-line {
+  align-self: center;
+  font-size: $font-size-xs;
+  color: $text-tertiary;
+  background: var(--c-bg-hover);
+  border-radius: 999px;
+  padding: 2px 12px;
 }
 
 .empty {

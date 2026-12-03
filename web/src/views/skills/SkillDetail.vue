@@ -141,7 +141,10 @@ async function remove() {
             </svg>
           </span>
           <div class="detail-title">
-            <h2 class="name">{{ detail.name }}</h2>
+            <h2 class="name">
+              {{ detail.name }}
+              <span class="source-chip" :title="detail.dir">{{ t('skills.sourceChip', { label: detail.sourceLabel }) }}</span>
+            </h2>
             <p class="desc">{{ detail.description || detail.skillId }}</p>
           </div>
         </div>
@@ -261,6 +264,19 @@ async function remove() {
     font-size: $font-size-xl;
     font-weight: 600;
     color: $text-primary;
+
+    .source-chip {
+      display: inline-block;
+      margin-left: 6px;
+      font-size: $font-size-xs;
+      font-weight: 400;
+      line-height: 1;
+      padding: 3px 7px;
+      border-radius: $radius-sm;
+      color: #9aa7ff;
+      background: rgba(120, 140, 255, 0.15);
+      vertical-align: 3px;
+    }
   }
 
   .desc {

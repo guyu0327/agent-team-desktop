@@ -12,6 +12,8 @@ export interface DesktopBridge {
   openDataDir: () => Promise<{ ok: boolean }>
   /** 用系统默认方式打开本机文件/文件夹（工作区文件快捷打开） */
   openPath?: (p: string) => Promise<{ ok: boolean; error?: string }>
+  /** 在文件管理器中定位文件并高亮（登录态 json 等） */
+  showInFolder?: (p: string) => Promise<{ ok: boolean; error?: string }>
   /** 判定路径是否文件夹（粘贴附件时 File API 区分不了） */
   statPath?: (p: string) => Promise<{ ok: boolean; isDir?: boolean }>
   /** 无源剪贴板图片（截图等）落盘临时文件，返回可附件化路径 */
@@ -46,6 +48,13 @@ export const desktop = (window as any).agentTeam as DesktopBridge
 export async function openLocalPath(path: string): Promise<string | null> {
   if (!desktop?.openPath) return t('common.openDesktopOnly')
   const r = await desktop.openPath(path)
+  return r?.ok ? null : r?.error || t('common.openFailed')
+}
+
+/** 在文件管理器中定位文件并高亮（登录态 json 等）；返回错误文案，null 表示成功 */
+export async function showLocalItem(path: string): Promise<string | null> {
+  if (!desktop?.showInFolder) return t('common.openDesktopOnly')
+  const r = await desktop.showInFolder(path)
   return r?.ok ? null : r?.error || t('common.openFailed')
 }
 
