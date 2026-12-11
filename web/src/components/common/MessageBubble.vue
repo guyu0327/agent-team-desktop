@@ -160,6 +160,58 @@ const webItems = computed<WebActivityItem[]>(() => props.message.webActivity ?? 
 const browseItems = computed<BrowseActivityItem[]>(() => props.message.browseActivity ?? [])
 const toolItems = computed<ToolActivityItem[]>(() => props.message.toolActivity ?? [])
 
+// —— 文件编辑 diff 卡片：write_file/edit_file 条目按需展开（服务端已算好 diff 文本） ——
+
+/** 已展开 diff 的条目下标集合（整体替换触发响应式） */
+const diffOpen = ref<Set<number>>(new Set())
+
+function toggleDiff(idx: number) {
+  const next = new Set(diffOpen.value)
+  if (next.has(idx)) next.delete(idx)
+  else next.add(idx)
+  diffOpen.value = next
+}
+
+// —— 运行命令卡片：命令与输出块按需展开（默认收起，多条命令堆叠时不占屏） ——
+
+/** 已展开命令块的条目下标集合（整体替换触发响应式，与 diffOpen 同款） */
+const cmdOpen = ref<Set<number>>(new Set())
+
+function toggleCmd(idx: number) {
+  const next = new Set(cmdOpen.value)
+  if (next.has(idx)) next.delete(idx)
+  else next.add(idx)
+  cmdOpen.value = next
+}
+
+/** ± 行数统计（diff 摘要徽标用） */
+function diffStat(diff: string): { add: number; del: number } {
+  let add = 0
+  let del = 0
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+')) add++
+    else if (line.startsWith('-')) del++
+  }
+  return { add, del }
+}
+
+/** diff 文本按行分类着色：+ 新增 / - 删除 / …… 分块间隔 / 其余上下文 */
+function diffLines(diff: string): { cls: string; text: string }[] {
+  return diff
+    .replace(/\n$/, '')
+    .split('\n')
+    .map((line) => ({
+      cls: line.startsWith('+')
+        ? 'add'
+        : line.startsWith('-')
+          ? 'del'
+          : line.trimEnd().endsWith('……')
+            ? 'gap'
+            : 'ctx',
+      text: line,
+    }))
+}
+
 /** 思考过程框贴底滚动：增量到达即跟到最新一行 */
 const thinkingEl = ref<HTMLElement | null>(null)
 watch(
@@ -263,6 +315,10 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   grep_files: 'chat.toolGrepFiles',
   glob_files: 'chat.toolGlobFiles',
   execute: 'chat.toolExecute',
+  run_in_background: 'chat.toolRunBg',
+  read_background: 'chat.toolReadBg',
+  stop_background: 'chat.toolStopBg',
+  list_background: 'chat.toolListBg',
   view_image: 'chat.toolViewImage',
   generate_image: 'chat.toolGenerateImage',
   schedule_task: 'chat.toolScheduleTask',
@@ -437,7 +493,7 @@ defineOptions({ inheritAttrs: false })
           </svg>
         </button>
         <ul v-if="taOpen" class="wa-list">
-          <li v-for="(item, idx) in toolItems" :key="idx" :class="{ fail: item.ok === false, 'review-item': item.tool === 'smart_review' }">
+          <li v-for="(item, idx) in toolItems" :key="idx" :class="{ fail: item.ok === false, 'review-item': item.tool === 'smart_review', open: cmdOpen.has(idx) || diffOpen.has(idx) }">
             <template v-if="item.tool === 'smart_review'">
               <!-- 审批官条目两行：第一行 标签+操作目标，第二行 标签+结论徽标+理由+耗时 -->
               <div class="review-line">
@@ -451,16 +507,62 @@ defineOptions({ inheritAttrs: false })
                 <span v-if="item.costText" class="wa-cost">{{ item.costText }}</span>
               </div>
             </template>
+            <template v-else-if="item.tool === 'execute'">
+              <!-- 运行命令卡片：行头 标签+意图(或命令摘要)+退出码，整行可点击展开/收起下方命令与输出块（默认收起） -->
+              <button class="wa-cmd-row" type="button" @click="toggleCmd(idx)">
+                <span class="wa-kind">{{ toolLabel(item.tool) }}</span>
+                <span v-if="item.target" class="wa-text" :title="item.command || item.target">{{ item.target }}</span>
+                <span
+                  v-if="item.exitCode != null"
+                  class="wa-exit"
+                  :class="{ bad: item.exitCode !== 0 }"
+                >[{{ t('chat.toolExit', { code: item.exitCode }) }}]</span>
+                <span v-if="item.ok === false" class="wa-err" :title="item.errorText || undefined">{{ item.errorText || t('chat.toolCallFail') }}</span>
+                <svg class="cmd-caret" :class="{ open: cmdOpen.has(idx) }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+              <pre v-if="item.command && cmdOpen.has(idx)" class="cmd-box"><code>{{ item.command + '\n' }}</code></pre>
+              <pre v-if="item.output && cmdOpen.has(idx)" class="cmd-out"><code>{{ item.output + '\n' }}</code></pre>
+            </template>
             <template v-else>
-              <span class="wa-kind">{{ toolLabel(item.tool) }}</span>
-              <a
-                v-if="item.openPath"
-                class="wa-text link"
-                :title="`${item.target}（${t('chat.toolOpenHint')}）`"
-                @click.prevent="openToolPath(item.openPath)"
-              >{{ item.target }}</a>
-              <span v-else-if="item.target" class="wa-text" :title="item.target">{{ item.target }}</span>
-              <span v-if="item.ok === false" class="wa-err" :title="item.errorText || undefined">{{ item.errorText || t('chat.toolCallFail') }}</span>
+              <!-- 文件编辑条目（有 diff）：与运行命令行头同款——整行可点击展开/收起着色 diff 块，
+                   ±行数徽标与箭头贴行尾；打开文件的链接 stop 防误触发行折叠 -->
+              <div
+                v-if="item.diff"
+                class="wa-cmd-row"
+                role="button"
+                tabindex="0"
+                @click="toggleDiff(idx)"
+                @keydown.enter.prevent="toggleDiff(idx)"
+              >
+                <span class="wa-kind">{{ toolLabel(item.tool) }}</span>
+                <a
+                  v-if="item.openPath"
+                  class="wa-text link"
+                  :title="`${item.target}（${t('chat.toolOpenHint')}）`"
+                  @click.stop.prevent="openToolPath(item.openPath)"
+                >{{ item.target }}</a>
+                <span v-else-if="item.target" class="wa-text" :title="item.target">{{ item.target }}</span>
+                <span v-if="item.ok === false" class="wa-err" :title="item.errorText || undefined">{{ item.errorText || t('chat.toolCallFail') }}</span>
+                <span v-if="diffStat(item.diff).add || diffStat(item.diff).del" class="diff-stat" :title="t('chat.toolDiff')"><i v-if="diffStat(item.diff).add" class="add">+{{ diffStat(item.diff).add }}</i><i v-if="diffStat(item.diff).del" class="del">−{{ diffStat(item.diff).del }}</i></span>
+                <svg class="cmd-caret" :class="{ open: diffOpen.has(idx) }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </div>
+              <!-- 其余无 diff 工具：标签+目标（可点开）+失败原因，纯展示行 -->
+              <template v-else>
+                <span class="wa-kind">{{ toolLabel(item.tool) }}</span>
+                <a
+                  v-if="item.openPath"
+                  class="wa-text link"
+                  :title="`${item.target}（${t('chat.toolOpenHint')}）`"
+                  @click.prevent="openToolPath(item.openPath)"
+                >{{ item.target }}</a>
+                <span v-else-if="item.target" class="wa-text" :title="item.target">{{ item.target }}</span>
+                <span v-if="item.ok === false" class="wa-err" :title="item.errorText || undefined">{{ item.errorText || t('chat.toolCallFail') }}</span>
+              </template>
+              <pre v-if="item.diff && diffOpen.has(idx)" class="diff-box"><code v-for="(l, li) in diffLines(item.diff)" :key="li" :class="l.cls">{{ l.text + '\n' }}</code></pre>
             </template>
           </li>
         </ul>
@@ -646,6 +748,7 @@ defineOptions({ inheritAttrs: false })
 
     li {
       display: flex;
+      flex-wrap: wrap; /* diff 卡片独占一行（flex-basis 100%），按钮行其余内容照常横排 */
       align-items: baseline;
       gap: 6px;
       font-size: $font-size-xs;
@@ -655,6 +758,15 @@ defineOptions({ inheritAttrs: false })
 
       &.fail {
         color: #ff9c9c;
+      }
+
+      /* 可折叠条目（运行命令/改动对比）展开态：行头与其内容块包进同一淡底圆角组，
+         消除「行头一行字 + 内容块悬空」的分离感；负边距让组底比文字左右各宽 6px，文字位置不动 */
+      &.open {
+        background: $chip-bg-hover;
+        border-radius: $radius-sm;
+        padding: 2px 6px;
+        margin: 0 -6px;
       }
 
       /* 审批官条目：纵向两行（目标行 / 结论行），每行内部仍横向排布 */
@@ -676,9 +788,17 @@ defineOptions({ inheritAttrs: false })
         color: $text-tertiary;
       }
 
+      /* 直属 li 的目标文本占满标签右侧剩余宽度（flex-basis 0）：li 可换行，若按内容完整宽度
+         参与换行，超长命令/URL 会把整段文本挤到标签的下一行单独成行（「后台运行」独行 bug）；
+         基准归零后就地折行。嵌套在 .wa-cmd-row/.review-line 内的不受此条影响，各保原有布局 */
+      > .wa-text {
+        flex: 1 1 0;
+      }
+
       .wa-text {
         min-width: 0;
         word-break: break-all;
+        white-space: pre-line; /* ask_user 折叠条目标为多行问答摘要（问题→回答），按行呈现 */
 
         &.link {
           color: $primary-color;
@@ -732,6 +852,158 @@ defineOptions({ inheritAttrs: false })
         flex-shrink: 0;
         color: $text-tertiary;
         white-space: nowrap;
+      }
+
+      /* 着色 diff 块：独占折叠条一整行，深底等宽字号，行级着色（与代码块同款配色） */
+      .diff-box {
+        flex-basis: 100%;
+        margin: 2px 0 0;
+        padding: 8px 10px;
+        background: rgba(0, 0, 0, 0.3);
+        border-radius: $radius-sm;
+        font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+        font-size: 11px;
+        line-height: 1.6;
+        overflow-x: auto;
+        white-space: pre;
+        color: rgba(230, 230, 230, 0.9);
+
+        code {
+          display: block;
+          background: none;
+          padding: 0;
+
+          &.add {
+            color: #98c379;
+          }
+
+          &.del {
+            color: #e06c75;
+          }
+
+          &.ctx {
+            color: rgba(230, 230, 230, 0.55);
+          }
+
+          &.gap {
+            color: rgba(230, 230, 230, 0.3);
+          }
+        }
+      }
+
+      /* 运行命令卡片的退出码徽标：正常灰、非 0 红；margin-left:auto 推到行最右（徽标+箭头贴行尾） */
+      .wa-exit {
+        flex-shrink: 0;
+        margin-left: auto;
+        font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+        font-size: 11px;
+        color: $text-tertiary;
+
+        &.bad {
+          color: #ff9c9c;
+        }
+      }
+
+      /* 运行命令卡片的行头按钮：整行可点击展开/收起命令与输出块，箭头贴行尾（负边距保持文字与他行对齐） */
+      .wa-cmd-row {
+        flex-basis: 100%;
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        min-width: 0;
+        padding: 1px 4px;
+        margin: 0 -4px;
+        border: none;
+        border-radius: $radius-sm;
+        background: none;
+        font: inherit;
+        color: inherit;
+        text-align: left;
+        cursor: pointer;
+        transition: background $transition-fast;
+
+        &:hover {
+          background: $bg-hover;
+        }
+
+        .cmd-caret {
+          flex-shrink: 0;
+          align-self: center;
+          width: 12px;
+          height: 12px;
+          color: $text-tertiary;
+          transition: transform $transition-fast;
+
+          &.open {
+            transform: rotate(180deg);
+          }
+        }
+
+        /* ± 行数徽标（文件编辑条目行尾，悬浮 title 说明是改动对比）；
+           margin-left:auto 把徽标+箭头推到行最右，与左侧意图文字分开 */
+        .diff-stat {
+          flex-shrink: 0;
+          margin-left: auto;
+          display: inline-flex;
+          gap: 4px;
+          font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+          font-size: 11px;
+
+          i {
+            font-style: normal;
+          }
+
+          .add {
+            color: #7ddc9e;
+          }
+
+          .del {
+            color: #ff9c9c;
+          }
+        }
+      }
+
+      /* 运行命令卡片的命令块：独占一行，可换行（命令常是一行超长的组合命令） */
+      .cmd-box {
+        flex-basis: 100%;
+        margin: 2px 0 0;
+        padding: 8px 10px;
+        background: rgba(0, 0, 0, 0.3);
+        border-radius: $radius-sm;
+        font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+        font-size: 11px;
+        line-height: 1.6;
+        white-space: pre-wrap;
+        word-break: break-all;
+        color: rgba(230, 230, 230, 0.9);
+
+        code {
+          display: block;
+          background: none;
+          padding: 0;
+        }
+      }
+
+      /* 运行命令卡片的输出块：同命令块但限高滚动（输出可达截断上限 2000 字符） */
+      .cmd-out {
+        flex-basis: 100%;
+        margin: 4px 0 0;
+        padding: 8px 10px;
+        background: rgba(0, 0, 0, 0.22);
+        border-radius: $radius-sm;
+        font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+        font-size: 11px;
+        line-height: 1.6;
+        max-height: 180px;
+        overflow: auto;
+        white-space: pre;
+        color: rgba(230, 230, 230, 0.72);
+
+        code {
+          display: block;
+          background: none;
+          padding: 0;
+        }
       }
 
       .ba-shot {
@@ -962,12 +1234,12 @@ defineOptions({ inheritAttrs: false })
       font-size: 0.9em;
     }
 
-    :deep(pre) {
-      margin: 0.5em 0;
-      padding: $spacing-md;
-      border-radius: $radius-sm;
-      background: rgba(0, 0, 0, 0.35);
-      overflow-x: auto;
+    // 代码块外框（背景/圆角/顶栏）由全局 .code-block 统一承载（utils/markdown.ts 渲染出结构），
+    // 这里只复位旧 pre 规则的边距/背景，避免代码区与顶栏之间出现缝隙
+    :deep(.code-block pre) {
+      margin: 0;
+      background: none;
+      border-radius: 0;
     }
 
     :deep(pre code) {

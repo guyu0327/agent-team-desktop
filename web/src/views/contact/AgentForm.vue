@@ -127,6 +127,14 @@ onUnmounted(() => document.removeEventListener('pointerdown', onDocPointer))
 
 const nameError = computed(() => (form.name.trim() ? '' : t('agentForm.nameRequired')))
 
+/** 「系统内置」是内置智能体的保留分组（前端拦截 + 后端同名校验双保险） */
+const RESERVED_GROUPS = ['系统内置', 'Built-in']
+const groupError = computed(() => {
+  const name = form.groupName.trim().toLowerCase()
+  // 比较统一小写：built-in 等大小写变体不该绕过保留分组拦截
+  return RESERVED_GROUPS.some((g) => g.toLowerCase() === name) ? t('agentForm.builtinGroupReserved') : ''
+})
+
 const presetOptions = computed(() => presetStore.presets)
 
 const imagePresetOptions = computed(() =>
@@ -252,8 +260,13 @@ async function autoFill() {
   }
 }
 
+const saving = ref(false)
+const formError = ref('')
+
 async function save() {
-  if (!form.name.trim() || !form.presetId) return
+  if (!form.name.trim() || !form.presetId || saving.value) return
+  if (groupError.value) return
+  formError.value = ''
   form.avatar = encodeAvatar(avatarText.value, avatarColor.value)
   // 数字输入框清空时 v-model.number 会给空串，统一归一成数字再提交（min 负值按 0 处理）
   const payload = {
@@ -261,12 +274,19 @@ async function save() {
     replyMinChars: Math.max(0, Math.floor(Number(form.replyMinChars) || 0)),
     replyMaxChars: Math.floor(Number(form.replyMaxChars) || 0),
   }
-  if (isEdit.value && props.id) {
-    await agentStore.updateAgentById(props.id, payload)
-    router.push(`/contact/${props.id}`)
-  } else {
-    const agent = await agentStore.addAgent(payload)
-    router.push(`/contact/${agent.id}`)
+  saving.value = true
+  try {
+    if (isEdit.value && props.id) {
+      await agentStore.updateAgentById(props.id, payload)
+      router.push(`/contact/${props.id}`)
+    } else {
+      const agent = await agentStore.addAgent(payload)
+      router.push(`/contact/${agent.id}`)
+    }
+  } catch (e) {
+    formError.value = e instanceof Error && e.message ? e.message : t('common.opFailed')
+  } finally {
+    saving.value = false
   }
 }
 
@@ -386,6 +406,7 @@ function cancel() {
             </li>
           </ul>
         </div>
+        <p v-if="groupError" class="error">{{ groupError }}</p>
       </div>
 
       <div class="field">
@@ -461,9 +482,10 @@ function cancel() {
         </p>
       </div>
 
+      <p v-if="formError" class="error">{{ formError }}</p>
       <div class="actions">
         <button class="btn" @click="cancel">{{ t('common.cancel') }}</button>
-        <button class="btn primary" :disabled="!form.name.trim() || !form.presetId" @click="save">
+        <button class="btn primary" :disabled="!form.name.trim() || !form.presetId || saving" @click="save">
           {{ isEdit ? t('common.save') : t('message.create') }}
         </button>
       </div>

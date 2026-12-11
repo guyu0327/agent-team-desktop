@@ -105,6 +105,12 @@ const router = createRouter({
               component: () => import('@/views/contact/AgentForm.vue'),
             },
             {
+              path: 'builtin/:roleId',
+              name: 'BuiltinDetail',
+              component: () => import('@/views/contact/BuiltinDetail.vue'),
+              props: true,
+            },
+            {
               path: ':id',
               name: 'ContactDetail',
               component: () => import('@/views/contact/ContactDetail.vue'),

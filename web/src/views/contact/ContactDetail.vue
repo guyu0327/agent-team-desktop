@@ -7,6 +7,7 @@ import { useModelPresetStore } from '@/stores/modelPreset'
 import { useSkillStore } from '@/stores/skill'
 import { useOutsideClose } from '@/composables/outsideClose'
 import { confirmAction } from '@/composables/confirm'
+import { showToast } from '@/composables/toast'
 import Avatar from '@/components/common/Avatar.vue'
 import AgentMemoryModal from './AgentMemoryModal.vue'
 import { t } from '@/i18n'
@@ -62,8 +63,12 @@ const metaRows = computed(() => {
 
 async function startChat() {
   if (!agent.value) return
-  const conversationId = await conversationStore.openConversationWith(agent.value.id)
-  router.push(`/chat/${conversationId}`)
+  try {
+    const conversationId = await conversationStore.openConversationWith(agent.value.id)
+    router.push(`/chat/${conversationId}`)
+  } catch (e) {
+    showToast(e instanceof Error && e.message ? e.message : t('common.opFailed'))
+  }
 }
 
 async function remove() {
@@ -75,9 +80,13 @@ async function remove() {
     danger: true,
   })
   if (!ok) return
-  await agentStore.removeAgent(agent.value.id)
-  await conversationStore.handleAgentRemoved()
-  router.push('/contact')
+  try {
+    await agentStore.removeAgent(agent.value.id)
+    await conversationStore.handleAgentRemoved()
+    router.push('/contact')
+  } catch (e) {
+    showToast(e instanceof Error && e.message ? e.message : t('common.opFailed'))
+  }
 }
 </script>
 

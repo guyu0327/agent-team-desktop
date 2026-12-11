@@ -6,6 +6,7 @@ import { alertAction } from '@/composables/confirm'
 import { showToast } from '@/composables/toast'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/utils/time'
+import { isBgWakeNote } from '@/utils/messages'
 
 export type ExportKind = 'single' | 'group' | 'task' | 'history'
 
@@ -49,6 +50,14 @@ function kindLabelOf(conv: Conversation, kind: ExportKind): string {
   return t('export.kindSingle')
 }
 
+/** 正文按行转义行首 Markdown 结构符：标题、引用、列表、分隔线、代码围栏等行首标记
+ *  会渲染成文档级结构，原样拼接会跨越消息边界破坏导出文档（thinking 已按行引用化，正文这里对齐口径） */
+function escapeBody(body: string): string[] {
+  return body.split('\n').map((line) =>
+    /^(\s*)(#{1,6}\s|>|[-*+]\s|={3,}|-{3,}|```)/.test(line) ? '\\' + line : line,
+  )
+}
+
 function buildMarkdown(
   conv: Conversation,
   kind: string,
@@ -64,6 +73,7 @@ function buildMarkdown(
   meta.push(`${t('export.exportedAt')}${formatDateTime(Date.now())}`)
   out.push(`- ${meta.join(' · ')}`, '', '---', '')
   for (const m of msgs) {
+    if (isBgWakeNote(m)) continue // 唤醒附注仅模型上下文可见，界面不展示，导出同口径跳过
     if (m.type === 'system' || m.senderType === 'system') {
       out.push(`> ${t('export.systemNote')}${m.content}`, '')
       continue
@@ -75,7 +85,9 @@ function buildMarkdown(
     if (m.type === 'error') {
       out.push(`> ${t('export.errorNote')}${body || ''}`)
     } else {
-      out.push(body || '……')
+      // 正文按行转义行首结构符：回复常含 ---/##/- 列表，原样拼接会跨越消息边界
+      // 生成 hr/标题，把回复正文顶成文档级结构
+      out.push(...escapeBody(body || '……'))
       const thinking = m.thinking?.trim()
       if (thinking) {
         out.push('', `> ${t('export.thinkingNote')}`)

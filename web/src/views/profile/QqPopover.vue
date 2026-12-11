@@ -15,6 +15,7 @@ import {
 import { confirmAction } from '@/composables/confirm'
 import AgentPickerModal from '@/components/common/AgentPickerModal.vue'
 import { t } from '@/i18n'
+import { showToast } from '@/composables/toast'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -127,8 +128,9 @@ async function autoSave() {
   }
   try {
     fill(await updateQqSettings({ ...form.value }))
-  } catch {
-    /* 保存失败保持本地编辑，下次改动一并提交 */
+  } catch (e) {
+    /* 保存失败保持本地编辑，下次改动一并提交；轻提示让失败可感知 */
+    showToast(e instanceof Error && e.message ? e.message : t('common.opFailed'))
   }
 }
 
@@ -294,7 +296,12 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  if (saveTimer) clearTimeout(saveTimer)
+  // 防抖窗口内关闭弹层：未触发的自动保存立即落库，最后一次改动不再丢失
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+    void autoSave()
+  }
   stopQrPolling()
 })
 </script>

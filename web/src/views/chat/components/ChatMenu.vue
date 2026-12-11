@@ -166,17 +166,6 @@ async function toggleMode() {
   }
 }
 
-// —— 任务计划确认：开启时编排协作（create_team/delegate）前需提交计划经用户批准 ——
-const planOn = computed(() => props.conversation.planConfirm ?? true)
-
-async function togglePlanConfirm() {
-  try {
-    await conversationStore.setPlanConfirm(props.conversation.id, !planOn.value)
-  } catch (e) {
-    alertAction(e instanceof Error ? e.message : t('common.opFailed'))
-  }
-}
-
 // —— 编排者（会话角色）：被动群在成员网格直接点「主持」标签换人；自由模式角色休眠不显示 ——
 const hostId = computed(() => props.conversation.hostAgentId ?? '')
 
@@ -293,12 +282,6 @@ function openAgent(agent: Agent) {
           </span>
           <span class="switch" :class="{ on: currentMode === 'free' }"><span class="knob"></span></span>
         </button>
-        <button class="mode-row" :title="t('chat.planConfirmDesc')" @click="togglePlanConfirm">
-          <span class="mode-info">
-            <span class="mode-name">{{ t('chat.planConfirm') }}</span>
-          </span>
-          <span class="switch" :class="{ on: planOn }"><span class="knob"></span></span>
-        </button>
       </div>
 
       <div class="menu-section">
@@ -346,10 +329,6 @@ function openAgent(agent: Agent) {
           />
         </svg>
         {{ conversation.pinned ? t('chat.unpin') : t('chat.pin') }}
-      </button>
-      <button class="menu-item" :title="t('chat.planConfirmDesc')" @click="togglePlanConfirm">
-        {{ t('chat.planConfirm') }}
-        <span class="switch" :class="{ on: planOn }"><span class="knob"></span></span>
       </button>
       <button v-if="isChannelConv" class="menu-item" @click="resetChannel">
         <svg viewBox="0 0 24 24" fill="currentColor">

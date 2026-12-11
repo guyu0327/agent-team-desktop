@@ -158,6 +158,14 @@ export interface ToolActivityItem {
   reasonText?: string
   /** 审批官条目（tool=smart_review）专属：裁决耗时（如「2.4 秒」） */
   costText?: string
+  /** 文件编辑条目（write_file/edit_file）专属：服务端算好的 diff 文本（行首 +/-/空格 标记），点开折叠条展示 */
+  diff?: string
+  /** 运行命令条目（tool=execute）专属：完整命令文本（折叠条下方代码块展示） */
+  command?: string
+  /** 运行命令条目（tool=execute）专属：命令原始输出（已裁掉退出码标记行，超长截断） */
+  output?: string
+  /** 运行命令条目（tool=execute）专属：退出码（框架从输出标记解析，可能无） */
+  exitCode?: number
 }
 
 export interface Message {
@@ -435,4 +443,47 @@ export interface AnySearchSettings {
 /** 联网搜索配置状态（GET/PUT/DELETE 响应，永不返回密钥明文）；未配 Key 时搜索走匿名免费档 */
 export interface AnySearchStatus {
   hasKey: boolean
+}
+
+/** 系统内置智能体（工具审批器/回复审查器/会话压缩器/群聊编排器）：字段固定不可改，仅模型可指定 */
+export interface BuiltinAgent {
+  roleId: string
+  /** 名称/描述按界面语言取：zh 用 name/description，en 用 nameEn/descriptionEn */
+  name: string
+  nameEn: string
+  description: string
+  descriptionEn: string
+  /** 角色设定（与实际运行提示词同源，只读展示；群聊编排器末尾附动态名单说明） */
+  prompt: string
+  /** 头像标记（builtin = 统一齿轮+对话气泡图形） */
+  avatar: string
+  temperature: number
+  /** 当前指定的模型；空 = 未指定（自动，跟随会话模型） */
+  pinnedPresetId: string
+  presetName: string
+  /** 仅工具审批器携带：新会话默认开启智能审批的全局开关；其余角色为 null */
+  defaultReviewEnabled?: boolean | null
+}
+
+/** 后台任务（run_in_background 启动的脱管进程；输入区任务胶囊展示，完成自动唤醒智能体汇报） */
+export interface BackgroundTask {
+  id: string
+  conversationId: string
+  agentId: string
+  command: string
+  /** 模型起的任务意图描述；空则回退展示命令摘要 */
+  description: string
+  pid: number
+  /** running / succeeded / failed / stopped / interrupted（进程退出后补记终态） */
+  status: string
+  exitCode: number
+  startedAt: number
+  endedAt: number
+  /** 完整输出日志文件路径（系统默认方式打开看全量） */
+  outputPath: string
+  outputBytes: number
+  /** 日志超限被压缩（头尾保留）时为 true */
+  outputTruncated: boolean
+  /** none / sent / merged：结束通知是否已触发智能体唤醒回合 */
+  wakeStatus: string
 }

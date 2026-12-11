@@ -106,10 +106,12 @@ const weekdayShort = computed(() => t('tasks.weekdaysShort').split(','))
 const canSave = computed(() => {
   if (!agentId.value || !name.value.trim() || !content.value.trim()) return false
   if (!props.task && mode.value === 'collab' && memberIds.value.length === 0) return false
-  if (kind.value === 'once') return !!runAtLocal.value
+  // 与后端 validateKind 同口径：once 时间必须在未来（否则编辑到期任务保存必被后端拒）、
+  // 固定间隔必须正整数（后端 Integer 反序列化，小数只得到生硬报错）
+  if (kind.value === 'once') return !!runAtLocal.value && new Date(runAtLocal.value).getTime() > Date.now()
   if (kind.value === 'daily') return !!timeOfDay.value
   if (kind.value === 'weekly') return !!timeOfDay.value && daysOfWeek.value.length > 0
-  return (intervalMinutes.value ?? 0) >= 1
+  return (intervalMinutes.value ?? 0) >= 1 && Number.isInteger(intervalMinutes.value)
 })
 
 /** 与后端 describe 同口径的触发方式文案预览 */
@@ -216,7 +218,7 @@ async function save() {
       </div>
 
       <div class="field">
-        <label class="label" title="主导智能体不限身份，任意智能体都能独立执行或建群协作">{{ t('tasks.agent') }}</label>
+        <label class="label" :title="t('tasks.agentHint')">{{ t('tasks.agent') }}</label>
         <button type="button" class="picker-trigger" :disabled="!!props.task" @click="showExecutorPicker = true">
           <template v-if="selectedAgent">
             <Avatar :name="selectedAgent.name" :avatar="selectedAgent.avatar" :size="20" />
@@ -262,6 +264,9 @@ async function save() {
         <div v-if="kind === 'once'" class="sub-field">
           <label class="label">{{ t('tasks.runAt') }}</label>
           <input v-model="runAtLocal" class="input" type="datetime-local" />
+          <p v-if="kind === 'once' && runAtLocal && new Date(runAtLocal).getTime() <= Date.now()" class="field-error">
+            {{ t('tasks.runAtPast') }}
+          </p>
         </div>
         <div v-else-if="kind === 'daily'" class="sub-field">
           <label class="label">{{ t('tasks.timeOfDay') }}</label>
@@ -290,7 +295,10 @@ async function save() {
         </template>
         <div v-else class="sub-field">
           <label class="label">{{ t('tasks.intervalMinutes') }}</label>
-          <input v-model.number="intervalMinutes" class="input" type="number" min="1" />
+          <input v-model.number="intervalMinutes" class="input" type="number" min="1" step="1" />
+          <p v-if="kind === 'interval' && intervalMinutes != null && !Number.isInteger(intervalMinutes)" class="field-error">
+            {{ t('tasks.intervalInt') }}
+          </p>
         </div>
 
         <div v-if="kind === 'once'" class="catchup-row">
@@ -399,6 +407,12 @@ async function save() {
   display: flex;
   flex-direction: column;
   gap: $spacing-sm;
+}
+
+.field-error {
+  margin: 0;
+  font-size: $font-size-sm;
+  color: #d64545;
 }
 
 .label {

@@ -14,9 +14,13 @@ export interface AvatarTextSpec {
   text?: string
 }
 
-export function parseAvatar(avatar?: string | null): { kind: 'image'; src: string } | AvatarTextSpec | null {
+export function parseAvatar(
+  avatar?: string | null,
+): { kind: 'image'; src: string } | { kind: 'builtin' } | AvatarTextSpec | null {
   if (!avatar) return null
   if (avatar.startsWith('http') || avatar.startsWith('data:')) return { kind: 'image', src: avatar }
+  // 系统内置智能体统一头像标记：Avatar 组件渲染齿轮+对话气泡图形
+  if (avatar === 'builtin') return { kind: 'builtin' }
   const m = /^#([0-9a-fA-F]{6})?\|(.*)$/s.exec(avatar)
   if (!m) return null
   const text = m[2].trim()

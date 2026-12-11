@@ -9,7 +9,9 @@ import { t } from '@/i18n'
  */
 const props = withDefaults(
   defineProps<{
-    data: { chars: number; budget: number; sys?: number; tools?: number; msgs?: number } | undefined
+    data:
+      | { chars: number; budget: number; sys?: number; tools?: number; msgs?: number; real?: boolean }
+      | undefined
     /** 弹窗展开方向：up=向上（输入区底部），down=向下（页头） */
     direction?: 'up' | 'down'
   }>(),
@@ -29,6 +31,8 @@ const percent = computed(() =>
   props.data && props.data.budget > 0 ? Math.round((props.data.chars * 100) / props.data.budget) : 0,
 )
 const warn = computed(() => !!props.data && props.data.chars > props.data.budget * 0.9)
+/** real=true 总量为 provider 实测 token：数字去掉 ~ 前缀显示精确值，悬浮提示注明口径 */
+const measured = computed(() => !!props.data?.real)
 
 function fmtK(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n)
@@ -67,7 +71,7 @@ const ringOffset = computed(() => {
       type="button"
       class="ctx-chip"
       :class="{ warn, open }"
-      :title="t('chat.ctxMeterTip')"
+      :title="measured ? t('chat.ctxMeterTipMeasured') : t('chat.ctxMeterTip')"
       v-if="data"
       @click="open = !open"
     >
@@ -90,7 +94,7 @@ const ringOffset = computed(() => {
       <div class="pop-head">
         <span class="pop-used">{{ t('chat.ctxPopUsed', { n: percent }) }}</span>
         <span class="pop-max">
-          ~{{ fmtK(data.chars) }} /
+          {{ measured ? '' : '~' }}{{ fmtK(data.chars) }} /
           <span
             class="pop-budget"
             role="button"
@@ -107,14 +111,14 @@ const ringOffset = computed(() => {
           class="pop-seg"
           :class="row.key"
           :style="{ width: segWidth(row.value) + '%' }"
-          :title="`${row.label} ~${fmtK(row.value)} · ${segShare(row.value)}%`"
+          :title="`${row.label} ${measured ? '' : '~'}${fmtK(row.value)} · ${segShare(row.value)}%`"
         />
       </div>
       <div class="pop-rows">
         <div v-for="row in rows" :key="row.key" class="pop-row">
           <span class="pop-dot" :class="row.key" />
           <span class="pop-label">{{ row.label }}</span>
-          <span class="pop-value">~{{ fmtK(row.value) }}</span>
+          <span class="pop-value">{{ measured ? '' : '~' }}{{ fmtK(row.value) }}</span>
         </div>
       </div>
     </div>

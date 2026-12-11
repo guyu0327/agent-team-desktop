@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { Agent, Conversation, Message } from '@/types'
-import { forkConversation, getRoundStats, listMessages, markRead } from '@/api/conversation'
+import { forkConversation, getRoundStats, listMessages, markRead, regenerateConversationTitle, renameConversation } from '@/api/conversation'
 import { getQqStatus, type QqStatus } from '@/api/qq'
 import { restoreArchivedTask } from '@/api/tasks'
 import { useHistoryStore } from '@/stores/history'
@@ -15,6 +15,7 @@ import { useQuestionNav } from '@/composables/questionNav'
 import MessageBubble from '@/components/common/MessageBubble.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import { copyImage, copyText } from '@/utils/clipboard'
+import { isBgWakeNote } from '@/utils/messages'
 import { formatDividerTime } from '@/utils/time'
 import { formatRoundStats } from '@/utils/roundStats'
 import type { RoundStats } from '@/types'
@@ -63,8 +64,8 @@ const title = computed(() => {
   if (conv.value.category === 'task') return conv.value.name || t('history.taskTag')
   if (conv.value.type === 'group') return conv.value.name || t('history.group')
   const agent = conv.value.agentId ? agentStore.getById(conv.value.agentId) : undefined
-  const base = agent?.name ?? t('common.deletedAgent')
-  // 单聊标题是智能体名，分叉标号要手动带上（群聊/任务名的会话名里已含标号后缀）
+  // 单聊优先 AI 会话标题（归档后自动命名），无标题回退智能体名；分叉标号要手动带上
+  const base = conv.value.name || agent?.name || t('common.deletedAgent')
   return conv.value.forkLabel ? `${base}（${t('conv.forkTagLabel', { n: conv.value.forkLabel })}）` : base
 })
 
@@ -81,7 +82,7 @@ function isTaskTrigger(m: Message): boolean {
 async function load() {
   try {
     const page = await listMessages(props.id, undefined, PAGE_SIZE)
-    messages.value = page.list.filter((m) => !isTaskTrigger(m))
+    messages.value = page.list.filter((m) => !isTaskTrigger(m) && !isBgWakeNote(m))
     hasMore.value = page.hasMore
   } catch {
     messages.value = []
@@ -116,11 +117,20 @@ async function loadMore() {
   if (loadingMore.value || messages.value.length === 0) return
   loadingMore.value = true
   try {
-    const before = messages.value[0]?.timestamp
+    const existing = new Set(messages.value.map((m) => m.id))
+    let before = messages.value[0]?.timestamp
     if (before === undefined) return
-    const page = await listMessages(props.id, before, PAGE_SIZE)
-    messages.value = [...page.list.filter((m) => !isTaskTrigger(m)), ...messages.value]
-    hasMore.value = page.hasMore
+    // 同毫秒跨页边界：分页按 createdAt 严格 < 比较，同毫秒消息可能整页重叠——按 id 去重，
+    // 整页重叠时回退一毫秒继续向后翻，直到有新增或翻完（否则边界卡死永远拿不到那几条）
+    while (true) {
+      const page = await listMessages(props.id, before, PAGE_SIZE)
+      const fresh = page.list.filter((m) => !isTaskTrigger(m) && !isBgWakeNote(m) && !existing.has(m.id))
+      messages.value = [...fresh, ...messages.value]
+      hasMore.value = page.hasMore
+      if (fresh.length > 0 || !page.hasMore || page.list.length === 0) return
+      before = page.list[0].timestamp - 1
+      if (before <= 0) return
+    }
   } finally {
     loadingMore.value = false
   }
@@ -266,7 +276,7 @@ async function exportChat() {
   await exportConversation(conv.value, 'history')
 }
 
-/** 页头「更多」菜单：低频操作（导出等）收纳处 */
+/** 页头「更多」菜单：低频操作（改名/重新生成标题/导出等）收纳处 */
 const moreCtx = ref<{ x: number; y: number } | null>(null)
 /** 菜单顺序全局统一：更新数据 → 导出（紧邻删除正上方）→ 删除数据；与列表右键菜单一致 */
 const moreItems = computed(() => {
@@ -277,6 +287,10 @@ const moreItems = computed(() => {
   if (c.category === 'task') items.push({ key: 'restore-task', label: t('history.restoreTask') })
   else if (c.channel !== 'wechat' && c.channel !== 'qq')
     items.push({ key: 'continue', label: restoring.value ? t('history.restoring') : t('history.continueChat') })
+  if (c.channel !== 'wechat' && c.channel !== 'qq' && c.category !== 'task') {
+    items.push({ key: 'rename', label: t('history.rename') })
+    items.push({ key: 'regen-title', label: regenTitle.value ? t('history.regenTitle') + '…' : t('history.regenTitle') })
+  }
   if (c.channel !== 'wechat' && c.channel !== 'qq')
     items.push({ key: 'fork', label: t('chat.forkWhole') })
   items.push({ key: 'export', label: t('chat.exportChat') })
@@ -292,8 +306,59 @@ async function onMoreSelect(key: string) {
   if (key === 'restore-task') await restoreTask()
   else if (key === 'continue') await continueChat()
   else if (key === 'fork') await forkAll()
+  else if (key === 'rename') openRename()
+  else if (key === 'regen-title') await regenerateTitle()
   else if (key === 'export') await exportChat()
   else if (key === 'delete') await removeHistory()
+}
+
+// ---------- 标题管理：改名 / 重新生成 AI 标题（仅普通归档；通道与任务归档有自己的命名） ----------
+
+const regenTitle = ref(false)
+
+/** 本地同步归档列表里的会话名（HistoryView 列表与详情标题共用同一条数据） */
+function syncLocalName(name: string) {
+  const item = historyStore.archived.find((x) => x.id === props.id)
+  if (item) item.name = name
+}
+
+/** 改名弹窗（与消息页改名同一交互模式） */
+const renameTarget = ref(false)
+const renameDraft = ref('')
+/** 遮罩点击关闭只认「按下与抬起都在遮罩上」（拖出取消误触） */
+const maskDown = ref(false)
+const maskUp = ref(false)
+
+function openRename() {
+  renameDraft.value = conv.value?.name ?? ''
+  renameTarget.value = true
+}
+
+async function saveRename() {
+  const value = renameDraft.value.trim()
+  renameTarget.value = false
+  if (!value || !conv.value || value === conv.value.name) return
+  try {
+    await renameConversation(props.id, value)
+    syncLocalName(value)
+  } catch (e) {
+    alertAction(e instanceof Error ? e.message : t('common.opFailed'))
+  }
+}
+
+/** 重新生成 AI 标题：服务端同步概括对话主题，成功后本地同步 */
+async function regenerateTitle() {
+  if (regenTitle.value) return
+  regenTitle.value = true
+  try {
+    const r = await regenerateConversationTitle(props.id)
+    syncLocalName(r.name)
+    showToast(t('history.regenTitleDone'))
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : t('history.regenTitleFailed'))
+  } finally {
+    regenTitle.value = false
+  }
 }
 
 /** 整卷分叉：复制全部内容为全新活跃会话，原归档不动，跳转到新会话继续 */
@@ -441,6 +506,31 @@ async function onMsgCtxSelect(key: string) {
       @select="onMoreSelect"
       @close="moreCtx = null"
     />
+
+    <!-- 改名弹窗：与消息页改名同一交互（遮罩 + 卡片 + 输入框回车提交） -->
+    <div
+      v-if="renameTarget"
+      class="rename-mask"
+      @pointerdown="maskDown = $event.target === $event.currentTarget"
+      @pointerup="maskUp = $event.target === $event.currentTarget"
+      @click.self="maskDown && maskUp && (renameTarget = false)"
+    >
+      <div class="rename-card">
+        <h3 class="rename-title">{{ t('history.renameTitle') }}</h3>
+        <input
+          v-model="renameDraft"
+          class="rename-input"
+          maxlength="50"
+          autofocus
+          @keyup.enter="saveRename"
+          @keyup.esc="renameTarget = false"
+        />
+        <div class="rename-actions">
+          <button class="btn" @click="renameTarget = false">{{ t('common.cancel') }}</button>
+          <button class="btn primary" @click="saveRename">{{ t('common.save') }}</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -507,6 +597,81 @@ async function onMsgCtxSelect(key: string) {
   }
 }
 
+/* 改名弹窗（样式沿用消息页改名卡） */
+.rename-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.rename-card {
+  width: 320px;
+  padding: $spacing-lg;
+  background: $bg-panel;
+  border: 1px solid $border-color;
+  border-radius: $radius-md;
+  box-shadow: $shadow-md;
+}
+
+.rename-title {
+  margin: 0 0 $spacing-md;
+  font-size: $font-size-md;
+  font-weight: 600;
+  color: $text-primary;
+}
+
+.rename-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid $border-color;
+  border-radius: $radius-sm;
+  background: $bg-input;
+  color: $text-primary;
+  font-size: $font-size-sm;
+  outline: none;
+
+  &:focus {
+    border-color: $primary-color;
+  }
+}
+
+.rename-actions {
+  margin-top: $spacing-md;
+  display: flex;
+  justify-content: flex-end;
+  gap: $spacing-sm;
+}
+
+.btn {
+  padding: 6px 14px;
+  border: 1px solid $border-color;
+  border-radius: $radius-sm;
+  background: transparent;
+  color: $text-secondary;
+  font-size: $font-size-sm;
+  cursor: pointer;
+
+  &:hover {
+    background: $bg-hover;
+    color: $text-primary;
+  }
+
+  &.primary {
+    background: $primary-color;
+    border-color: $primary-color;
+    color: #fff;
+
+    &:hover {
+      opacity: 0.9;
+      background: $primary-color;
+    }
+  }
+}
+
 .message-list {
   flex: 1;
   min-height: 0;
@@ -543,16 +708,17 @@ async function onMsgCtxSelect(key: string) {
   color: $text-tertiary;
 }
 
-/* 系统标注（如微信会话的处理智能体切换记录）：居中弱化展示 */
+/* 系统标注（成员提问代答留痕、微信处理智能体切换等）：居中弱化展示；注记可多行，pre-line 保住提问/答案结构 */
 .system-note {
   align-self: center;
   max-width: 80%;
   font-size: $font-size-xs;
   color: $text-tertiary;
   background: var(--c-bg-hover);
-  border-radius: 999px;
-  padding: 2px 12px;
+  border-radius: 14px;
+  padding: 4px 12px;
   text-align: center;
+  white-space: pre-line;
   word-break: break-all;
 }
 

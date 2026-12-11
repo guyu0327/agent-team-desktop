@@ -9,6 +9,11 @@ const crypto = require('crypto')
 // 桌面模式：npm start，自动拉起 resources/server 下的后端并加载 web/dist 前端构建产物
 const isDev = process.argv.includes('--dev')
 
+// 视觉验收用：AGENTTEAM_CDP=1 时开启 Chromium 远程调试口（仅本机），供会话内截图验收界面
+if (process.env.AGENTTEAM_CDP) {
+  app.commandLine.appendSwitch('remote-debugging-port', '9222')
+}
+
 // ---------- 主题外观（深色/浅色，系统设置里切换，持久化到 userData） ----------
 
 const SYSTEM_SETTINGS_FILE = 'system-settings.json'
@@ -36,17 +41,22 @@ function saveSystemSetting(key, value) {
   fs.writeFileSync(systemSettingsPath(), JSON.stringify(settings), 'utf8')
 }
 
+/** 解析偏好为实际主题：system 跟随操作系统（未设置时默认跟随系统） */
 function resolveTheme(theme) {
+  if (theme === 'system' || theme == null) {
+    return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+  }
   return theme === 'light' ? 'light' : 'dark'
 }
 
-/** 同步原生侧主题：Windows 自绘标题条 overlay 配色随主题切换 */
-function applyNativeTheme(theme) {
-  nativeTheme.themeSource = theme
+/** 同步原生侧主题：themeSource 记录用户偏好（含 system），Windows 自绘标题条 overlay 按解析后的实际配色 */
+function applyNativeTheme(pref) {
+  nativeTheme.themeSource = pref === 'system' || pref === 'light' ? pref : 'dark'
+  const t = resolveTheme(pref)
   if (process.platform === 'win32') {
     for (const win of BrowserWindow.getAllWindows()) {
       try {
-        win.setTitleBarOverlay(TITLEBAR_THEMES[theme])
+        win.setTitleBarOverlay(TITLEBAR_THEMES[t])
       } catch {
         /* 平台不支持或 overlay 未启用时忽略 */
       }
@@ -54,8 +64,16 @@ function applyNativeTheme(theme) {
   }
 }
 
-// 启动即应用上次选择的主题（默认深色），避免重启时闪色
-applyNativeTheme(resolveTheme(loadSystemSettings().theme))
+// 启动即应用上次选择的主题（默认跟随系统），避免重启时闪色
+applyNativeTheme(loadSystemSettings().theme ?? 'system')
+
+// 跟随系统模式下，操作系统切换深浅色时同步标题条 overlay 配色
+// （themeSource=system 时 Electron 自动换原生组件；overlay 需在事件里手动重刷）
+nativeTheme.on('updated', () => {
+  if ((loadSystemSettings().theme ?? 'system') === 'system') {
+    applyNativeTheme('system')
+  }
+})
 
 // 打包态资源在 <安装目录>/resources（extraResources），开发态在项目 resources/ 下
 const RESOURCE_ROOT = app.isPackaged ? process.resourcesPath : path.join(__dirname, 'resources')
@@ -64,6 +82,8 @@ if (app.isPackaged) app.setName('agent-team-desktop')
 
 /** @type {import('child_process').ChildProcess | null} */
 let backend = null
+/** 后端健康检查通过（真正可用）：启动期崩溃由 startBackend 统一报错，exit 回调不再重复弹框 */
+let backendStarted = false
 let backendPort = null
 let backendToken = null
 let quitting = false
@@ -90,6 +110,21 @@ function javaExecutable() {
   return fs.existsSync(bundled) ? bundled : 'java'
 }
 
+/** 终止后端：Windows 上 kill() 只终止 java 本体，后端拉起的 MCP stdio 子进程（npx 等）
+ *  会残留为孤儿，按 PID 连进程树一起终止；非 Windows 原样 kill */
+function stopBackend() {
+  if (!backend || backend.exitCode !== null) return
+  if (process.platform === 'win32') {
+    try {
+      spawn('taskkill', ['/PID', String(backend.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    } catch {
+      backend.kill()
+    }
+  } else {
+    backend.kill()
+  }
+}
+
 /** 本地访问令牌：首次启动生成并持久化，防止本机其他进程/网页访问后端 */
 function loadOrCreateToken() {
   const file = path.join(app.getPath('userData'), 'token')
@@ -98,7 +133,8 @@ function loadOrCreateToken() {
     if (token) return token
   }
   const token = crypto.randomBytes(32).toString('hex')
-  fs.writeFileSync(file, token, { encoding: 'utf8' })
+  // 0o600 收紧权限（Windows 忽略无害，macOS 下不让同机其他账户读到）
+  fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600 })
   return token
 }
 
@@ -108,12 +144,19 @@ async function startBackend() {
   const dbUrl = `jdbc:sqlite:${toUrl(path.join(userData, 'data', 'agent_team.db'))}`
 
   const args = [
+    // 出站代理「跟随系统」模式的检测开关：让 JDK 默认 ProxySelector 读取操作系统代理设置
+    '-Djava.net.useSystemProxies=true',
     '-jar',
     path.join(RESOURCE_ROOT, 'server', 'agent-team-server.jar'),
     `--server.port=${backendPort}`,
     `--spring.datasource.url=${dbUrl}`,
     `--app.workspace.root=${path.join(userData, 'workspace')}`,
+    // 后台任务输出日志目录：与数据库同级的 data/bgtasks（不传后端默认相对 CWD，打包态会落错位置）
+    `--app.background-task.log-dir=${path.join(userData, 'data', 'bgtasks')}`,
     `--app.security.token=${backendToken}`,
+    // 安装目录传给后端：主工作区禁止设置到安装目录内（重装/卸载会清空该目录）
+    // 注意 Spring 程序参数必须放在 -jar 之后，放前面会被 JVM 当作自身选项拒绝启动
+    `--app.install.dir=${path.dirname(app.getPath('exe'))}`,
   ]
 
   // Playwright Java 在 create() 时默认自动下载自带 Chromium（国内网络下会反复超时卡死数分钟），
@@ -125,7 +168,8 @@ async function startBackend() {
   backend.stdout.on('data', (d) => process.stdout.write(`[server] ${d}`))
   backend.stderr.on('data', (d) => process.stderr.write(`[server] ${d}`))
   backend.on('exit', (code) => {
-    if (!quitting) {
+    // 启动过程中的崩溃由 startBackend 的健康检查统一报错（启动失败弹框），不在这里重复弹
+    if (!quitting && backendStarted) {
       // 后端意外退出：提示并退出应用，避免窗口处于不可用状态
       dialog.showErrorBox('服务异常', `后端服务意外退出（code=${code}），应用即将关闭。`)
       app.quit()
@@ -136,11 +180,16 @@ async function startBackend() {
   const url = `http://127.0.0.1:${backendPort}/api/user`
   const deadline = Date.now() + 60_000
   for (;;) {
+    // 启动期间用户主动关窗（quitting=true）：静默退出，不再弹误导性的「启动失败」错误框
+    if (quitting) return
     if (backend.exitCode !== null) throw new Error('后端进程在启动过程中退出')
     if (Date.now() > deadline) throw new Error('后端服务启动超时')
     try {
       const res = await fetch(url, { headers: { 'X-AT-Token': backendToken } })
-      if (res.ok) return
+      if (res.ok) {
+        backendStarted = true
+        return
+      }
     } catch { /* 尚未就绪，继续等待 */ }
     await new Promise((r) => setTimeout(r, 500))
   }
@@ -257,10 +306,11 @@ function createWindow() {
 
 // ---------- 数据备份/恢复（设置页「数据管理」通过 preload 调用） ----------
 
-/** 调用本地后端 API（自动携带访问令牌） */
+/** 调用本地后端 API（自动携带访问令牌）；带超时，后端假死时不再永久挂起 */
 async function backendApi(pathname) {
   const res = await fetch(`http://127.0.0.1:${backendPort}${pathname}`, {
     headers: { 'X-AT-Token': backendToken },
+    signal: AbortSignal.timeout(120_000),
   })
   if (!res.ok) throw new Error(`后端接口 ${pathname} 返回 ${res.status}`)
   return res
@@ -323,7 +373,7 @@ ipcMain.handle('data:import', async (_e, backupDir) => {
     // 停后端：先置 quitting，避免触发"后端意外退出"弹窗
     quitting = true
     if (backend && backend.exitCode === null) {
-      backend.kill()
+      stopBackend()
       await new Promise((resolve) => backend.once('exit', resolve))
     }
     // WAL/SHM 残留会污染恢复后的库，必须一并清掉
@@ -331,11 +381,15 @@ ipcMain.handle('data:import', async (_e, backupDir) => {
       fs.rmSync(path.join(dataDir, `agent_team.db${suffix}`), { force: true })
     }
     fs.copyFileSync(dbSrc, path.join(dataDir, 'agent_team.db'))
-    // 工作区与备份保持一致：先清空，备份里有才拷入
+    // 工作区先拷到暂存目录再整体替换：先删后拷在中途失败（磁盘满等）会留下半恢复状态
     const wsSrc = path.join(dir, 'workspace')
     const wsDest = path.join(app.getPath('userData'), 'workspace')
+    const wsStaging = path.join(app.getPath('userData'), 'workspace.restore-tmp')
+    fs.rmSync(wsStaging, { recursive: true, force: true })
+    if (fs.existsSync(wsSrc)) fs.cpSync(wsSrc, wsStaging, { recursive: true })
     fs.rmSync(wsDest, { recursive: true, force: true })
-    if (fs.existsSync(wsSrc)) fs.cpSync(wsSrc, wsDest, { recursive: true })
+    if (fs.existsSync(wsStaging)) fs.renameSync(wsStaging, wsDest)
+    else fs.mkdirSync(wsDest, { recursive: true })
 
     app.relaunch()
     app.exit(0)
@@ -396,10 +450,11 @@ ipcMain.handle('app:set-login-item', (_e, open) => {
 })
 
 ipcMain.handle('system:set-theme', (_e, theme) => {
-  const t = resolveTheme(theme)
-  applyNativeTheme(t)
-  saveSystemSetting('theme', t)
-  return t
+  // 存用户偏好（含 system）：overlay 配色在 applyNativeTheme 内解析
+  const pref = theme === 'system' || theme === 'light' || theme === 'dark' ? theme : 'system'
+  applyNativeTheme(pref)
+  saveSystemSetting('theme', pref)
+  return pref
 })
 
 // ---------- 原生文件选择（系统资源管理器对话框） ----------
@@ -519,7 +574,10 @@ if (!app.requestSingleInstanceLock()) {
           ? path.join(RESOURCE_ROOT, 'web', 'index.html')
           : path.join(__dirname, 'web', 'dist', 'index.html'))
       } catch (err) {
-        dialog.showErrorBox('启动失败', `后端服务未能启动：\n${err.message}`)
+        // 启动期间用户主动关窗（quitting=true）时后端是被我们停掉的：静默退出不弹误导错误框
+        if (!quitting) {
+          dialog.showErrorBox('启动失败', `后端服务未能启动：\n${err.message}`)
+        }
         app.quit()
         return
       }
@@ -532,7 +590,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     quitting = true
-    if (backend && backend.exitCode === null) backend.kill()
+    stopBackend()
   })
 
   app.on('window-all-closed', () => {

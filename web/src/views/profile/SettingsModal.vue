@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { getWorkspaceSettings, updateWorkspaceSettings, getWorkspaceMigrateProgress, type WorkspaceMigrateProgress } from '@/api/settings'
 import { getCoordinationLimits, updateCoordinationLimits } from '@/api/settings'
 import { getContextCompression, updateContextCompression } from '@/api/settings'
 import { getBrowserSettings, updateBrowserSettings } from '@/api/settings'
+import { getOutboundProxy, updateOutboundProxy, type OutboundProxy } from '@/api/settings'
 import { getAsrStreamSettings, updateAsrStreamSettings } from '@/api/asr'
 import { clearAnySearchSettings, getAnySearchSettings, updateAnySearchSettings } from '@/api/anysearch'
 import type { AnySearchStatus, AsrStreamStatus } from '@/types'
@@ -30,7 +31,6 @@ import StorageModal from './StorageModal.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
-const cardEl = ref<HTMLElement | null>(null)
 
 // 遮罩关闭判定：按下与松开都发生在遮罩上才关闭，按住从卡片内拖到遮罩松手不关
 const maskDown = ref(false)
@@ -91,28 +91,64 @@ const webFeedback = ref<{ ok: boolean; text: string } | null>(null)
 
 const webDirty = computed(() => webApiKey.value !== '')
 
+/** 网络代理：模式切换立即生效；手动模式填地址后点保存应用 */
+const proxyMode = ref<OutboundProxy['mode']>('system')
+const proxyAddr = ref('')
+const proxySaving = ref(false)
+const proxyFeedback = ref<{ ok: boolean; text: string } | null>(null)
+
+async function applyProxyMode() {
+  // 切到手动配置只展开输入区，不立即保存（等地址填好再应用）
+  if (proxyMode.value === 'manual') return
+  await saveProxy()
+}
+
+function setProxyMode(m: OutboundProxy['mode']) {
+  proxyMode.value = m
+  applyProxyMode()
+}
+
+async function saveProxy() {
+  if (proxySaving.value) return
+  proxySaving.value = true
+  proxyFeedback.value = null
+  try {
+    const p = await updateOutboundProxy(proxyMode.value, proxyAddr.value.trim())
+    proxyAddr.value = p.address
+  } catch (e) {
+    proxyFeedback.value = { ok: false, text: e instanceof Error ? e.message : t('settings.saveFailed') }
+  } finally {
+    proxySaving.value = false
+  }
+}
+
 const backupBusy = ref(false)
 const restoreBusy = ref(false)
 const backupFeedback = ref<{ ok: boolean; text: string } | null>(null)
 
 const overallMin = ref(60)
 const memberMin = ref(5)
+const idleMin = ref(5)
 const savedOverall = ref(60)
 const savedMember = ref(5)
+const savedIdle = ref(5)
 const limitsSaving = ref(false)
 const limitsFeedback = ref<{ ok: boolean; text: string } | null>(null)
 
-const limitsDirty = computed(() => overallMin.value !== savedOverall.value || memberMin.value !== savedMember.value)
+const limitsDirty = computed(() => overallMin.value !== savedOverall.value || memberMin.value !== savedMember.value || idleMin.value !== savedIdle.value)
 
 function resetLimits() {
   overallMin.value = savedOverall.value
   memberMin.value = savedMember.value
+  idleMin.value = savedIdle.value
 }
 
 async function saveLimits() {
   const overall = Math.floor(Number(overallMin.value))
   const member = Math.floor(Number(memberMin.value))
-  if (!Number.isFinite(overall) || overall < 1 || overall > 1440 || !Number.isFinite(member) || member < 1 || member > 120) {
+  const idle = Math.floor(Number(idleMin.value))
+  if (!Number.isFinite(overall) || overall < 1 || overall > 1440 || !Number.isFinite(member) || member < 1 || member > 120
+      || !Number.isFinite(idle) || idle < 1 || idle > 60) {
     limitsFeedback.value = { ok: false, text: t('settings.limitsInvalid') }
     return
   }
@@ -120,11 +156,13 @@ async function saveLimits() {
   limitsSaving.value = true
   limitsFeedback.value = null
   try {
-    const s = await updateCoordinationLimits(overall, member)
+    const s = await updateCoordinationLimits(overall, member, idle)
     overallMin.value = s.overallMinutes
     memberMin.value = s.memberMinutes
+    idleMin.value = s.idleMinutes
     savedOverall.value = s.overallMinutes
     savedMember.value = s.memberMinutes
+    savedIdle.value = s.idleMinutes
     limitsFeedback.value = { ok: true, text: t('settings.limitsSaved') }
   } catch (e) {
     limitsFeedback.value = { ok: false, text: e instanceof Error ? e.message : t('settings.saveFailed') }
@@ -214,6 +252,40 @@ function removeBrowserDomain(host: string) {
   browserWhitelist.value = browserWhitelist.value.filter((d) => d !== host)
 }
 
+/** 域名白名单行内编辑态：增删改只进待保存列表，随组内「保存」统一提交 */
+const editingDomain = ref('')
+const editingValue = ref('')
+
+function startEditDomain(host: string) {
+  editingDomain.value = host
+  editingValue.value = host
+}
+
+function cancelEditDomain() {
+  editingDomain.value = ''
+  editingValue.value = ''
+}
+
+/** 行内编辑提交：规整成主机名、去重后替换原域名 */
+function commitEditDomain() {
+  const old = editingDomain.value
+  if (!old) return
+  let host = editingValue.value.trim().toLowerCase()
+  if (host) {
+    try {
+      host = new URL(host.includes('://') ? host : `https://${host}`).hostname
+    } catch {
+      /* 按裸域名原样交给后端规整 */
+    }
+  }
+  cancelEditDomain()
+  if (!host || host === old) return
+  const set = new Set(browserWhitelist.value)
+  set.delete(old)
+  set.add(host)
+  browserWhitelist.value = [...set].sort()
+}
+
 async function saveBrowser() {
   if (browserSaving.value) return
   browserSaving.value = true
@@ -254,11 +326,25 @@ const showChangelog = ref(false)
 const showLogs = ref(false)
 const showStorage = ref(false)
 
-// 可折叠分区（系统设置/数据管理/关于常显），默认全部收起
-// 可折叠分区（手风琴：同时只展开一个；数据管理/关于常显），默认展开系统设置
-const openSection = ref('system')
-const toggleSection = (k: string) => {
-  openSection.value = openSection.value === k ? '' : k
+// 左侧导航式布局（参照微信设置）：一次只显示一页
+const activePage = ref('general')
+const setPage = (k: string) => {
+  activePage.value = k
+}
+
+// 外部深链的分区 key（如聊天页上下文指示 'compression'）映射到所在页
+const PAGE_OF_SECTION: Record<string, string> = {
+  general: 'general',
+  system: 'general',
+  sandbox: 'files',
+  web: 'network',
+  proxy: 'network',
+  browser: 'network',
+  asr: 'voice',
+  limits: 'collab',
+  compression: 'collab',
+  data: 'files',
+  about: 'about',
 }
 
 function openExternal(url: string) {
@@ -297,14 +383,11 @@ async function importBackup() {
 }
 
 onMounted(async () => {
-  // 外部（如聊天页上下文指示）带分区跳转进来：展开目标分区并滚动定位，随后清掉一次性标记
+  // 外部（如聊天页上下文指示）带分区跳转进来：直接切到所在页，随后清掉一次性标记
   const target = settingsSection.value
   settingsSection.value = ''
   if (target) {
-    openSection.value = target
-    nextTick(() => {
-      cardEl.value?.querySelector(`[data-sec="${target}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
-    })
+    activePage.value = PAGE_OF_SECTION[target] ?? activePage.value
   }
   try {
     const s = await getWorkspaceSettings()
@@ -329,11 +412,20 @@ onMounted(async () => {
     webFeedback.value = { ok: false, text: e instanceof Error ? e.message : t('settings.webSearchLoadFailed') }
   }
   try {
+    const p = await getOutboundProxy()
+    proxyMode.value = p.mode
+    proxyAddr.value = p.address
+  } catch {
+    /* 网络代理读取失败不阻塞其他设置 */
+  }
+  try {
     const l = await getCoordinationLimits()
     overallMin.value = l.overallMinutes
     memberMin.value = l.memberMinutes
+    idleMin.value = l.idleMinutes
     savedOverall.value = l.overallMinutes
     savedMember.value = l.memberMinutes
+    savedIdle.value = l.idleMinutes
   } catch (e) {
     limitsFeedback.value = { ok: false, text: e instanceof Error ? e.message : t('settings.loadFailed') }
   }
@@ -624,17 +716,39 @@ function replayTour() {
         <p class="migrate-hint">{{ t('settings.migrateHint') }}</p>
       </div>
     </div>
-    <div ref="cardEl" class="settings-card">
-      <h2 class="title">{{ t('settings.title') }}</h2>
+    <div class="settings-card">
+      <aside class="settings-nav">
+        <button class="nav-item" :class="{ on: activePage === 'general' }" @click="setPage('general')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></svg>
+          <span>{{ t('settings.system') }}</span>
+        </button>
+        <button class="nav-item" :class="{ on: activePage === 'files' }" @click="setPage('files')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+          <span>{{ t('settings.sandbox') }}</span>
+        </button>
+        <button class="nav-item" :class="{ on: activePage === 'network' }" @click="setPage('network')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /></svg>
+          <span>{{ t('settings.navNetwork') }}</span>
+        </button>
+        <button class="nav-item" :class="{ on: activePage === 'voice' }" @click="setPage('voice')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4" /></svg>
+          <span>{{ t('settings.asr') }}</span>
+        </button>
+        <button class="nav-item" :class="{ on: activePage === 'collab' }" @click="setPage('collab')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></svg>
+          <span>{{ t('settings.navCollab') }}</span>
+        </button>
+        <button class="nav-item" :class="{ on: activePage === 'about' }" @click="setPage('about')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></svg>
+          <span>{{ t('settings.about') }}</span>
+        </button>
+      </aside>
+      <div class="settings-content">
+        <button class="close-btn" :title="t('common.close')" @click="emit('close')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
+        </button>
 
-      <section class="section" data-sec="system">
-        <h3 class="section-title" :class="{ clickable: true, open: openSection === 'system' }" @click="toggleSection('system')">
-          {{ t('settings.system') }}
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 9l6 6 6-6" />
-          </svg>
-        </h3>
-        <div v-show="openSection === 'system'" class="section-body">
+      <div v-show="activePage === 'general'" class="page">
           <button v-if="desktop?.getLoginItem" class="setting-row" :disabled="launchBusy" @click="toggleLaunchAtLogin">
             <span class="row-info">
               <span class="row-name" :title="t('settings.launchDesc')">{{ t('settings.launchAtLogin') }}</span>
@@ -647,6 +761,7 @@ function replayTour() {
               <span class="row-name" :title="t('settings.themeDesc')">{{ t('settings.theme') }}</span>
             </span>
             <div class="seg">
+              <button class="seg-btn" :class="{ on: theme === 'system' }" @click="selectTheme('system')">{{ t('settings.themeSystem') }}</button>
               <button class="seg-btn" :class="{ on: theme === 'dark' }" @click="selectTheme('dark')">{{ t('settings.dark') }}</button>
               <button class="seg-btn" :class="{ on: theme === 'light' }" @click="selectTheme('light')">{{ t('settings.light') }}</button>
             </div>
@@ -688,17 +803,9 @@ function replayTour() {
               <button class="seg-btn" @click="replayTour">{{ t('settings.replayTour') }}</button>
             </div>
           </div>
-        </div>
-      </section>
+      </div>
 
-      <section class="section" data-sec="sandbox">
-        <h3 class="section-title" :class="{ clickable: true, open: openSection === 'sandbox' }" @click="toggleSection('sandbox')" :title="t('settings.sandboxHint')">
-          {{ t('settings.sandbox') }}
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 9l6 6 6-6" />
-          </svg>
-        </h3>
-        <div v-show="openSection === 'sandbox'" class="section-body">
+      <div v-show="activePage === 'files'" class="page">
 
           <div class="field">
             <label class="label">{{ t('settings.rootLabel') }}</label>
@@ -735,32 +842,24 @@ function replayTour() {
             <button class="reset-btn" :disabled="resetting || saving" @click="reset">{{ t('settings.reset') }}</button>
             <button class="save-btn" :disabled="saving" @click="save">{{ saving ? t('settings.saving') : t('common.save') }}</button>
           </div>
-        </div>
-      </section>
 
-      <section class="section" data-sec="asr">
-        <h3 class="section-title" :class="{ clickable: true, open: openSection === 'asr' }" @click="toggleSection('asr')" :title="t('settings.asrHint')">
-          {{ t('settings.asr') }}
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 9l6 6 6-6" />
-          </svg>
-        </h3>
-        <div v-show="openSection === 'asr'" class="section-body">
+        <h3 class="group-title">{{ t('settings.data') }}</h3>
+
+        <p v-if="backupFeedback" class="feedback" :class="backupFeedback.ok ? 'ok' : 'err'">{{ backupFeedback.text }}</p>
+
+        <div class="actions actions-start">
+          <button class="reset-btn" :disabled="backupBusy || restoreBusy" @click="exportBackup">{{ backupBusy ? t('settings.exporting') : t('settings.export') }}</button>
+          <button class="reset-btn" :disabled="backupBusy || restoreBusy" @click="importBackup">{{ restoreBusy ? t('settings.importing') : t('settings.import') }}</button>
+          <button class="reset-btn" @click="desktop.openDataDir()">{{ t('settings.openDataDir') }}</button>
+          <button class="reset-btn" @click="showLogs = true">{{ t('settings.viewLogs') }}</button>
+        </div>
+      </div>
+
+      <div v-show="activePage === 'voice'" class="page">
 
           <div class="field">
             <label class="label">{{ t('settings.asrAppId') }}<a class="get-link" @click.stop="openGetUrl('https://console.xfyun.cn/services/iat')">{{ t('settings.getKey') }}<svg class="link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /><path d="M15 3h6v6M10 14L21 3" /></svg></a></label>
             <input v-model="streamAppId" class="input" type="text" spellcheck="false" :placeholder="t('settings.asrAppIdPlaceholder')" />
-          </div>
-
-          <div class="field">
-            <label class="label">{{ t('settings.asrKey') }}</label>
-            <input
-              v-model="streamApiKey"
-              class="input"
-              type="password"
-              spellcheck="false"
-              :placeholder="streamStatus?.hasKey ? t('settings.asrKeySaved') : t('settings.asrKeyPlaceholder')"
-            />
           </div>
 
           <div class="field">
@@ -774,33 +873,63 @@ function replayTour() {
             />
           </div>
 
+          <div class="field">
+            <label class="label">{{ t('settings.asrKey') }}</label>
+            <input
+              v-model="streamApiKey"
+              class="input"
+              type="password"
+              spellcheck="false"
+              :placeholder="streamStatus?.hasKey ? t('settings.asrKeySaved') : t('settings.asrKeyPlaceholder')"
+            />
+          </div>
+
           <p v-if="streamFeedback" class="feedback" :class="streamFeedback.ok ? 'ok' : 'err'">{{ streamFeedback.text }}</p>
 
           <div v-if="asrDirty" class="actions">
             <button class="reset-btn" @click="resetAsrStream">{{ t('settings.reset') }}</button>
             <button class="save-btn" :disabled="streamSaving" @click="saveAsrStream">{{ streamSaving ? t('settings.saving') : t('common.save') }}</button>
           </div>
-        </div>
-      </section>
+      </div>
 
-      <section class="section" data-sec="web">
-        <h3 class="section-title" :class="{ clickable: true, open: openSection === 'web' }" @click="toggleSection('web')" :title="t('settings.webSearchHint')">
-          {{ t('settings.webSearch') }}
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 9l6 6 6-6" />
-          </svg>
-        </h3>
-        <div v-show="openSection === 'web'" class="section-body">
+      <div v-show="activePage === 'network'" class="page">
+        <div class="setting-row proxy-head">
+          <span class="row-info">
+            <span class="row-name">{{ t('settings.proxySection') }}</span>
+          </span>
+          <div class="seg">
+            <button class="seg-btn" :class="{ on: proxyMode === 'direct' }" @click="setProxyMode('direct')">{{ t('settings.proxyModeDirect') }}</button>
+            <button class="seg-btn" :class="{ on: proxyMode === 'system' }" @click="setProxyMode('system')">{{ t('settings.proxyModeSystem') }}</button>
+            <button class="seg-btn" :class="{ on: proxyMode === 'manual' }" @click="setProxyMode('manual')">{{ t('settings.proxyModeManual') }}</button>
+          </div>
+        </div>
+        <div v-if="proxyMode === 'manual'" class="proxy-manual">
+          <input
+            v-model="proxyAddr"
+            class="input"
+            type="text"
+            spellcheck="false"
+            :placeholder="t('settings.proxyAddressPlaceholder')"
+            @keydown.enter.prevent="saveProxy"
+          />
+          <button class="reset-btn" :disabled="proxySaving || !proxyAddr.trim()" @click="saveProxy">{{ proxySaving ? t('settings.saving') : t('common.save') }}</button>
+        </div>
+        <p v-if="proxyFeedback" class="feedback" :class="proxyFeedback.ok ? 'ok' : 'err'">{{ proxyFeedback.text }}</p>
+
+        <h3 class="group-title">{{ t('settings.webSearch') }}</h3>
 
           <div class="field">
             <label class="label">{{ t('settings.webSearchKey') }}<a class="get-link" @click.stop="openGetUrl('https://www.anysearch.com/console/api-keys')">{{ t('settings.getKey') }}<svg class="link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /><path d="M15 3h6v6M10 14L21 3" /></svg></a></label>
-            <input
-              v-model="webApiKey"
-              class="input"
-              type="password"
-              spellcheck="false"
-              :placeholder="webStatus?.hasKey ? t('settings.webSearchKeySaved') : t('settings.webSearchKeyPlaceholder')"
-            />
+            <div class="key-row">
+              <input
+                v-model="webApiKey"
+                class="input"
+                type="password"
+                spellcheck="false"
+                :placeholder="webStatus?.hasKey ? t('settings.webSearchKeySaved') : t('settings.webSearchKeyPlaceholder')"
+              />
+              <button v-if="webStatus?.hasKey" class="reset-btn danger" :disabled="webSaving" @click="clearWebSearch">{{ t('settings.webSearchClear') }}</button>
+            </div>
           </div>
 
           <p v-if="webFeedback" class="feedback" :class="webFeedback.ok ? 'ok' : 'err'">{{ webFeedback.text }}</p>
@@ -809,20 +938,76 @@ function replayTour() {
             <button class="reset-btn" @click="resetWebSearch">{{ t('settings.reset') }}</button>
             <button class="save-btn" :disabled="webSaving" @click="saveWebSearch">{{ webSaving ? t('settings.saving') : t('common.save') }}</button>
           </div>
-          <div v-else-if="webStatus?.hasKey" class="actions">
-            <button class="reset-btn danger" :disabled="webSaving" @click="clearWebSearch">{{ t('settings.webSearchClear') }}</button>
-          </div>
-        </div>
-      </section>
 
-      <section class="section" data-sec="limits">
-        <h3 class="section-title" :class="{ clickable: true, open: openSection === 'limits' }" @click="toggleSection('limits')" :title="t('settings.limitsHint')">
-          {{ t('settings.limits') }}
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 9l6 6 6-6" />
-          </svg>
-        </h3>
-        <div v-show="openSection === 'limits'" class="section-body">
+        <h3 class="group-title">{{ t('settings.browser') }}</h3>
+          <button class="setting-row" @click="browserHeadless = !browserHeadless">
+            <span class="row-info">
+              <span class="row-name" :title="t('settings.browserHeadlessDesc')">{{ t('settings.browserHeadless') }}</span>
+            </span>
+            <span class="switch" :class="{ on: browserHeadless }"><span class="knob"></span></span>
+          </button>
+
+          <button class="setting-row" @click="browserPersistLogin = !browserPersistLogin">
+            <span class="row-info">
+              <span class="row-name" :title="t('settings.browserPersistLoginDesc')">{{ t('settings.browserPersistLogin') }}</span>
+            </span>
+            <span class="switch" :class="{ on: browserPersistLogin }"><span class="knob"></span></span>
+          </button>
+
+          <div class="wl-inline">
+            <div class="wl-pop-head">
+              <span>{{ t('settings.browserWhitelist') }}</span>
+              <span class="wl-pop-count">{{ browserWhitelist.length }}</span>
+            </div>
+            <div class="wl-pop-add">
+              <input
+                v-model="browserNewDomain"
+                class="input"
+                :placeholder="t('settings.browserWhitelistPlaceholder')"
+                @keydown.enter.prevent="addBrowserDomain"
+              />
+              <button class="reset-btn" :disabled="!browserNewDomain.trim() || browserSaving" @click="addBrowserDomain">{{ t('settings.browserWhitelistAdd') }}</button>
+            </div>
+            <div class="wl-pop-list">
+              <div v-if="browserWhitelist.length === 0" class="wl-pop-empty">{{ t('settings.browserWhitelistEmpty') }}</div>
+              <div v-for="d in browserWhitelist" :key="d" class="wl-pop-row">
+                <template v-if="editingDomain === d">
+                  <input
+                    v-model="editingValue"
+                    class="input"
+                    @keydown.enter.prevent="commitEditDomain"
+                    @keydown.esc.prevent="cancelEditDomain"
+                  />
+                  <button class="wl-icon-btn ok" :disabled="browserSaving" :title="t('common.save')" @click="commitEditDomain">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5" /></svg>
+                  </button>
+                  <button class="wl-icon-btn" :title="t('common.cancel')" @click="cancelEditDomain">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
+                  </button>
+                </template>
+                <template v-else>
+                  <span class="wl-pop-domain">{{ d }}</span>
+                  <button class="wl-icon-btn" :title="t('common.edit')" @click="startEditDomain(d)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" /></svg>
+                  </button>
+                  <button class="wl-icon-btn danger" :disabled="browserSaving" :title="t('settings.delete')" @click="removeBrowserDomain(d)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14z" /></svg>
+                  </button>
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <p v-if="browserFeedback" class="feedback" :class="browserFeedback.ok ? 'ok' : 'err'">{{ browserFeedback.text }}</p>
+
+          <div v-if="browserDirty" class="actions">
+            <button class="reset-btn" :disabled="browserSaving" @click="resetBrowser">{{ t('settings.reset') }}</button>
+            <button class="save-btn" :disabled="browserSaving" @click="saveBrowser">{{ browserSaving ? t('settings.saving') : t('common.save') }}</button>
+          </div>
+      </div>
+
+      <div v-show="activePage === 'collab'" class="page">
+        <h3 class="group-title">{{ t('settings.limits') }}</h3>
 
           <div class="field">
             <label class="label">{{ t('settings.limitsOverall') }}</label>
@@ -834,23 +1019,19 @@ function replayTour() {
             <input v-model.number="memberMin" class="input" type="number" min="1" max="120" :placeholder="t('settings.limitsMemberPlaceholder')" />
           </div>
 
+          <div class="field">
+            <label class="label">{{ t('settings.limitsIdle') }}</label>
+            <input v-model.number="idleMin" class="input" type="number" min="1" max="60" :placeholder="t('settings.limitsIdlePlaceholder')" />
+          </div>
+
           <p v-if="limitsFeedback" class="feedback" :class="limitsFeedback.ok ? 'ok' : 'err'">{{ limitsFeedback.text }}</p>
 
           <div v-if="limitsDirty" class="actions">
             <button class="reset-btn" :disabled="limitsSaving" @click="resetLimits">{{ t('settings.reset') }}</button>
             <button class="save-btn" :disabled="limitsSaving" @click="saveLimits">{{ limitsSaving ? t('settings.saving') : t('common.save') }}</button>
           </div>
-        </div>
-      </section>
 
-      <section class="section" data-sec="compression">
-        <h3 class="section-title" :class="{ clickable: true, open: openSection === 'compression' }" @click="toggleSection('compression')" :title="t('settings.compressionHint')">
-          {{ t('settings.compression') }}
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 9l6 6 6-6" />
-          </svg>
-        </h3>
-        <div v-show="openSection === 'compression'" class="section-body">
+        <h3 class="group-title">{{ t('settings.compression') }}</h3>
           <p class="compression-always">{{ t('settings.compressionAlwaysOn') }}</p>
 
           <div class="field">
@@ -871,75 +1052,10 @@ function replayTour() {
             <button class="reset-btn" :disabled="compressionSaving" @click="resetCompression">{{ t('settings.reset') }}</button>
             <button class="save-btn" :disabled="compressionSaving" @click="saveCompression">{{ compressionSaving ? t('settings.saving') : t('common.save') }}</button>
           </div>
-        </div>
-      </section>
+      </div>
 
-      <section class="section" data-sec="browser">
-        <h3 class="section-title" :class="{ clickable: true, open: openSection === 'browser' }" @click="toggleSection('browser')" :title="t('settings.browserHint')">
-          {{ t('settings.browser') }}
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 9l6 6 6-6" />
-          </svg>
-        </h3>
-        <div v-show="openSection === 'browser'" class="section-body">
-          <button class="setting-row" @click="browserHeadless = !browserHeadless">
-            <span class="row-info">
-              <span class="row-name" :title="t('settings.browserHeadlessDesc')">{{ t('settings.browserHeadless') }}</span>
-            </span>
-            <span class="switch" :class="{ on: browserHeadless }"><span class="knob"></span></span>
-          </button>
-
-          <button class="setting-row" @click="browserPersistLogin = !browserPersistLogin">
-            <span class="row-info">
-              <span class="row-name" :title="t('settings.browserPersistLoginDesc')">{{ t('settings.browserPersistLogin') }}</span>
-            </span>
-            <span class="switch" :class="{ on: browserPersistLogin }"><span class="knob"></span></span>
-          </button>
-
-          <div class="wl-block">
-            <p class="row-name" :title="t('settings.browserWhitelistDesc')">{{ t('settings.browserWhitelist') }}</p>
-            <div class="wl-add">
-              <input
-                v-model="browserNewDomain"
-                class="wl-input"
-                :placeholder="t('settings.browserWhitelistPlaceholder')"
-                @keydown.enter.prevent="addBrowserDomain"
-              />
-              <button class="reset-btn" :disabled="!browserNewDomain.trim()" @click="addBrowserDomain">{{ t('settings.browserWhitelistAdd') }}</button>
-            </div>
-            <p v-if="browserWhitelist.length === 0" class="wl-empty">{{ t('settings.browserWhitelistEmpty') }}</p>
-            <div v-else class="wl-list">
-              <span v-for="d in browserWhitelist" :key="d" class="wl-item">
-                {{ d }}
-                <button class="wl-remove" :title="t('settings.delete')" @click="removeBrowserDomain(d)">×</button>
-              </span>
-            </div>
-          </div>
-
-          <p v-if="browserFeedback" class="feedback" :class="browserFeedback.ok ? 'ok' : 'err'">{{ browserFeedback.text }}</p>
-
-          <div v-if="browserDirty" class="actions">
-            <button class="reset-btn" :disabled="browserSaving" @click="resetBrowser">{{ t('settings.reset') }}</button>
-            <button class="save-btn" :disabled="browserSaving" @click="saveBrowser">{{ browserSaving ? t('settings.saving') : t('common.save') }}</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="section">
-        <h3 class="section-title" :title="t('settings.dataHint')">{{ t('settings.data') }}</h3>
-
-        <p v-if="backupFeedback" class="feedback" :class="backupFeedback.ok ? 'ok' : 'err'">{{ backupFeedback.text }}</p>
-
-        <div class="actions actions-start">
-          <button class="reset-btn" :disabled="backupBusy || restoreBusy" @click="exportBackup">{{ backupBusy ? t('settings.exporting') : t('settings.export') }}</button>
-          <button class="reset-btn" :disabled="backupBusy || restoreBusy" @click="importBackup">{{ restoreBusy ? t('settings.importing') : t('settings.import') }}</button>
-          <button class="reset-btn" @click="desktop.openDataDir()">{{ t('settings.openDataDir') }}</button>
-          <button class="reset-btn" @click="showLogs = true">{{ t('settings.viewLogs') }}</button>
-        </div>
-      </section>
-
-      <section class="section">
-        <h3 class="section-title">{{ t('settings.about') }}</h3>
+      <div v-show="activePage === 'about'" class="page">
+        <h3 class="group-title">{{ t('settings.about') }}</h3>
 
         <div class="about-row">
           <span class="about-label">{{ t('settings.version') }}</span>
@@ -972,7 +1088,8 @@ function replayTour() {
             {{ t('settings.blogLink') }}
           </button>
         </div>
-      </section>
+      </div>
+      </div>
     </div>
 
     <ChangelogModal v-if="showChangelog" @close="showChangelog = false" />
@@ -1046,70 +1163,105 @@ function replayTour() {
   line-height: 1.5;
 }
 
+// 左侧导航 + 右侧内容页（参照微信设置形式）
 .settings-card {
-  width: 560px;
-  max-height: 85vh;
-  overflow-y: auto;
+  width: 760px;
+  height: min(620px, 86vh);
+  display: flex;
   background: $bg-panel;
   border-radius: $radius-lg;
-  padding: $spacing-xxl;
   box-shadow: $shadow-md;
+  overflow: hidden;
 }
 
-.title {
-  font-size: $font-size-xl;
-  font-weight: 600;
-  color: $text-primary;
-  margin-bottom: $spacing-lg;
-}
-
-.section {
-  // 跳转定位（如聊天页上下文指示 → 上下文压缩）时标题留出与卡片顶边的呼吸空隙
-  scroll-margin-top: $spacing-lg;
-}
-
-.section + .section {
-  margin-top: $spacing-lg;
-  padding-top: $spacing-lg;
-  border-top: 1px solid $border-light;
-}
-
-.section-title {
-  font-size: $font-size-base;
-  font-weight: 600;
-  color: $text-primary;
-  margin-bottom: $spacing-sm;
+.settings-nav {
+  width: 176px;
+  flex-shrink: 0;
+  padding: $spacing-lg $spacing-sm;
   display: flex;
-  align-items: center;
-  gap: $spacing-xs;
-  // 短竖条标记块标题（比文字矮、垂直居中、圆角）：整行高的 border-left 会快贴到分块分隔线
-  &::before {
-    content: '';
-    width: 3px;
-    height: 12px;
-    border-radius: 2px;
-    background: $primary-color;
-    flex-shrink: 0;
-  }
+  flex-direction: column;
+  gap: 2px;
+  border-right: 1px solid $border-light;
+  overflow-y: auto;
 
-  &.clickable {
-    cursor: pointer;
-    user-select: none;
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: $spacing-sm;
+    padding: 9px $spacing-md;
+    border-radius: $radius-sm;
+    font-size: $font-size-sm;
+    color: $text-secondary;
+    text-align: left;
+    transition: background $transition-fast, color $transition-fast;
+
+    svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+    }
 
     &:hover {
+      background: $bg-panel-hover;
+      color: $text-primary;
+    }
+
+    &.on {
+      background: rgba(var(--c-primary-rgb), 0.14);
       color: $primary-color;
+      font-weight: 500;
+    }
+  }
+}
+
+.settings-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  // 顶部留出右上角关闭按钮的净空（按钮高 28px + top 12px），避免首行内容与按钮重叠
+  padding: 48px $spacing-xl $spacing-xl;
+  position: relative;
+
+  .close-btn {
+    position: absolute;
+    top: 10px;
+    right: $spacing-md;
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: $radius-sm;
+    color: $text-tertiary;
+    transition: background $transition-fast, color $transition-fast;
+
+    svg {
+      width: 16px;
+      height: 16px;
     }
 
-    .chev {
-      width: 14px;
-      height: 14px;
-      flex-shrink: 0;
-      transition: transform 0.18s ease;
+    &:hover {
+      background: $bg-panel-hover;
+      color: $text-primary;
     }
+  }
 
-    &.open .chev {
-      transform: rotate(180deg);
-    }
+  .page {
+    padding: 2px 2px $spacing-lg;
+  }
+
+  // 同页多分组：组标题间加分割线（联网与浏览器、协作与上下文、数据与工作区等页内分组）
+  .page .group-title:not(:first-child) {
+    margin-top: $spacing-lg;
+    padding-top: $spacing-lg;
+    border-top: 1px solid $border-light;
+  }
+
+  .group-title {
+    font-size: $font-size-base;
+    font-weight: 600;
+    color: $text-primary;
+    margin-bottom: $spacing-md;
   }
 }
 
@@ -1120,6 +1272,20 @@ function replayTour() {
   width: 100%;
   padding: $spacing-sm;
   border-radius: $radius-sm;
+
+  &.clickable {
+    cursor: pointer;
+    user-select: none;
+  }
+
+  // 页首行（如「网络代理」）：左缘与组标题对齐，无内缩进与悬停底色
+  &.proxy-head {
+    padding-left: 0;
+
+    &:hover {
+      background: none;
+    }
+  }
   text-align: left;
 
   &:hover:not(:disabled) {
@@ -1215,6 +1381,120 @@ function replayTour() {
   color: $text-tertiary;
 }
 
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+
+  .input {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.wl-inline {
+  margin-bottom: $spacing-md;
+  padding: $spacing-sm;
+  border: 1px solid $border-light;
+  border-radius: $radius-md;
+
+  .wl-pop-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: $font-size-base;
+    font-weight: 600;
+    color: $text-primary;
+    margin-bottom: $spacing-md;
+
+    .wl-pop-count {
+      font-size: $font-size-xs;
+      font-weight: 400;
+      color: $text-tertiary;
+    }
+  }
+
+  .wl-pop-add {
+    display: flex;
+    align-items: center;
+    gap: $spacing-sm;
+    margin-bottom: $spacing-md;
+
+    .input {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+
+  .wl-pop-list {
+    max-height: 240px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+
+    .wl-pop-empty {
+      padding: $spacing-md 0;
+      text-align: center;
+      font-size: $font-size-sm;
+      color: $text-tertiary;
+    }
+
+    .wl-pop-row {
+      display: flex;
+      align-items: center;
+      gap: $spacing-xs;
+
+      .wl-pop-domain {
+        flex: 1;
+        min-width: 0;
+        padding: 2px $spacing-xs;
+        font-size: $font-size-sm;
+        color: $text-primary;
+        font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .wl-icon-btn {
+        width: 24px;
+        height: 24px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: $radius-sm;
+        color: $text-tertiary;
+        transition: background $transition-fast, color $transition-fast;
+
+        svg {
+          width: 14px;
+          height: 14px;
+        }
+
+        &:hover:not(:disabled) {
+          background: $bg-panel-hover;
+          color: $text-primary;
+        }
+
+        &.ok:hover:not(:disabled) {
+          color: $primary-color;
+        }
+
+        &.danger:hover:not(:disabled) {
+          color: #e5484d;
+        }
+      }
+
+      .input {
+        flex: 1;
+        min-width: 0;
+      }
+    }
+  }
+}
+
 .field {
   margin-bottom: $spacing-md;
 
@@ -1243,6 +1523,19 @@ function replayTour() {
       width: 12px;
       height: 12px;
     }
+  }
+}
+
+.proxy-manual {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  // 与上方「网络代理」分段行、下方反馈区各留呼吸空隙
+  margin: $spacing-md 0;
+
+  .input {
+    flex: 1;
+    min-width: 0;
   }
 }
 
@@ -1356,77 +1649,6 @@ function replayTour() {
   }
 
   &.err {
-    color: #fa5151;
-  }
-}
-
-.wl-block {
-  margin-bottom: $spacing-md;
-
-  .row-name {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    font-size: $font-size-sm;
-    color: $text-primary;
-  }
-}
-
-.wl-add {
-  display: flex;
-  gap: $spacing-sm;
-  margin-bottom: $spacing-sm;
-}
-
-.wl-input {
-  flex: 1;
-  padding: 6px $spacing-sm;
-  border-radius: $radius-sm;
-  border: 1px solid $border-color;
-  background: $bg-input;
-  color: $text-primary;
-  font-size: $font-size-sm;
-  outline: none;
-
-  &:focus {
-    border-color: $primary-color;
-  }
-}
-
-.wl-empty {
-  font-size: $font-size-xs;
-  color: $text-tertiary;
-}
-
-.wl-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: $spacing-xs;
-}
-
-.wl-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px 2px $spacing-sm;
-  border-radius: $radius-sm;
-  background: $bg-input;
-  border: 1px solid $border-color;
-  font-size: $font-size-xs;
-  color: $text-secondary;
-  font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
-}
-
-.wl-remove {
-  border: none;
-  background: none;
-  color: $text-tertiary;
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 0 4px;
-
-  &:hover {
     color: #fa5151;
   }
 }

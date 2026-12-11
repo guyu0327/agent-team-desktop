@@ -1,5 +1,6 @@
 import { computed, nextTick, onBeforeUnmount, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 import type { Message } from '@/types'
+import { t } from '@/i18n'
 
 /**
  * 提问导航条（DeepSeek 风格）：消息区右缘贴滚动条的刻度条，「我发出的提问」每条一个刻度。
@@ -143,7 +144,7 @@ export function useQuestionNav(opts: {
   function navPreviewOf(msg: Message): string {
     const text = msg.content.replace(/\s+/g, ' ').trim()
     if (text) return text.length > 60 ? text.slice(0, 60) + '…' : text
-    return msg.attachments?.length ? `附件 ×${msg.attachments.length}` : '（空消息）'
+    return msg.attachments?.length ? t('chat.navAttachments', { n: msg.attachments.length }) : t('chat.navEmptyMsg')
   }
 
   /** 元素沿 offsetParent 链到根的布局偏移和：链上都是定位布局量，与滚动位置无关

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { Conversation } from '@/types'
 import { useHistoryStore } from '@/stores/history'
@@ -21,10 +21,55 @@ const historyStore = useHistoryStore()
 const agentStore = useAgentStore()
 
 const keyword = ref('')
+const listEl = ref<HTMLElement | null>(null)
+const flashId = ref<string | null>(null)
 
-/** /history?agentId=xx：从聊天右上角、通讯录进入时按智能体过滤 */
-const agentFilter = computed(() => (typeof route.query.agentId === 'string' ? route.query.agentId : ''))
+/**
+ * 智能体筛选：会话内持久状态——入口 query（「查看全部历史」）显式携带时设置，之后点击条目
+ * 进详情、切详情都不重置（chip 保持），取消靠用户自己点 ×；离开历史区自动清空防残留
+ */
+const agentFilter = ref('')
+watch(
+  () => route.query.agentId,
+  (id) => {
+    if (typeof id === 'string' && id) agentFilter.value = id
+  },
+  { immediate: true },
+)
+watch(
+  () => route.name,
+  (n) => {
+    if (typeof n !== 'string' || !n.startsWith('History')) agentFilter.value = ''
+  },
+)
 
+async function doLocate(id: string) {
+  const target = historyStore.archived.find((c) => c.id === id)
+  if (!target) return
+  collapsedState.value.set(dayKeyOf(target.archivedTime ?? 0), false)
+  await nextTick()
+  listEl.value?.querySelector(`[data-conv-id="${id}"]`)?.scrollIntoView({ block: 'center' })
+  flashId.value = id
+  window.setTimeout(() => {
+    if (flashId.value === id) flashId.value = null
+  }, 1600)
+}
+
+/** 只响应显式定位信号（jumpTargetId，由外部入口点单条时发出）：历史页内的点击不设信号、
+ *  不触发滚动。immediate 必须加——跳转前信号值已写入 store，本组件后挂载，靠立即评估拿到；
+ *  数据未就绪时先跳过，归档列表就绪（长度变化）后本 watch 再触发补定位 */
+watch(
+  [() => historyStore.jumpTargetId, () => historyStore.archived.length],
+  ([target, len]) => {
+    if (target && len > 0) {
+      historyStore.jumpTargetId = null
+      void doLocate(target)
+    }
+  },
+  { immediate: true },
+)
+
+/** /history?agentId=xx：从聊天右上角、通讯录进入时按智能体过滤（筛选为会话内状态，见上方声明） */
 const agentFilterName = computed(() => agentStore.getById(agentFilter.value)?.name ?? '')
 
 onMounted(() => void historyStore.loadArchived())
@@ -43,7 +88,8 @@ function displayOf(c: Conversation): { name: string; avatar: string } {
     return { name: c.name || t('history.taskTag'), avatar: agent?.avatar ?? '' }
   }
   const agent = c.agentId ? agentStore.getById(c.agentId) : undefined
-  return { name: agent?.name ?? t('common.deletedAgent'), avatar: agent?.avatar ?? '' }
+  // 单聊优先显示 AI 会话标题（归档后自动命名），无标题回退智能体名
+  return { name: c.name || agent?.name || t('common.deletedAgent'), avatar: agent?.avatar ?? '' }
 }
 
 // 群聊头像成员单元：按 memberIds 解析各成员头像，供 GroupAvatar 九宫格拼接；不足 2 人由其回退单头像
@@ -104,6 +150,8 @@ function toggleGroup(g: HistoryGroup, index: number) {
 const activeId = computed(() => (route.name === 'HistoryDetail' ? (route.params.id as string) : null))
 
 function clearAgentFilter() {
+  // 清筛选=恢复全量列表：置空由 agentFilter watch 重拉；顺带导航回列表页（脱离详情）
+  agentFilter.value = ''
   router.push('/history')
 }
 
@@ -181,7 +229,7 @@ async function onCtxSelect(key: string) {
           <button class="chip-x" :title="t('history.clearFilter')" @click="clearAgentFilter">×</button>
         </span>
       </div>
-      <div class="history-list">
+      <div ref="listEl" class="history-list">
         <template v-for="(g, gi) in groups" :key="g.key">
           <button class="group-label" @click="toggleGroup(g, gi)">
             <svg
@@ -205,6 +253,8 @@ async function onCtxSelect(key: string) {
               :key="c.id"
               :to="`/history/${c.id}`"
               class="conversation-link"
+              :class="{ flash: c.id === flashId }"
+              :data-conv-id="c.id"
               @contextmenu.prevent="ctx = { x: $event.clientX, y: $event.clientY, conv: c }"
             >
               <ConversationItem
@@ -350,6 +400,21 @@ async function onCtxSelect(key: string) {
 .conversation-link {
   display: block;
   text-decoration: none;
+
+  // 路由定位高亮：从聊天页/智能体详情跳入时短暂点亮目标条目
+  &.flash {
+    animation: locate-flash 1.6s ease;
+  }
+}
+
+@keyframes locate-flash {
+  0%,
+  40% {
+    background: rgba(var(--c-primary-rgb), 0.18);
+  }
+  100% {
+    background: transparent;
+  }
 }
 
 .empty {

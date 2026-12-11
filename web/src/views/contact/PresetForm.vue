@@ -84,7 +84,7 @@ const urlPreview = computed(() => {
         : '/v1/chat/completions'
       : form.protocol === 'anthropic-chat'
         ? '/v1/messages'
-        : `/v1beta/models/${form.name.trim() || '{模型名称}'}:generateContent`
+        : `/v1beta/models/${form.name.trim() || t('presetForm.urlModelPh')}:generateContent`
   return base + endpoint
 })
 

@@ -21,6 +21,7 @@ import ContextMenu from '@/components/common/ContextMenu.vue'
 import ContextMeter from './ContextMeter.vue'
 import ChatMenu from './components/ChatMenu.vue'
 import HistoryPopover from './components/HistoryPopover.vue'
+import BackgroundTasksChip from './components/BackgroundTasksChip.vue'
 import Avatar from '@/components/common/Avatar.vue'
 import { formatDividerTime } from '@/utils/time'
 import { formatRoundStats } from '@/utils/roundStats'
@@ -28,6 +29,7 @@ import { channelConversation } from '@/utils/conversationName'
 import { QQ_AVATAR } from '@/constants/channelAvatars'
 import { fsContentUrl, isImagePath } from '@/utils/image'
 import { copyImage, copyText } from '@/utils/clipboard'
+import { isBgWakeNote } from '@/utils/messages'
 import { showToast } from '@/composables/toast'
 import { desktop, pathBasename } from '@/api/desktop'
 import { useRealtimeVoice } from '@/composables/realtimeVoice'
@@ -69,7 +71,8 @@ const mentionIndex = ref(0)
 let mentionDismissed: { start: number; pos: number } | null = null
 
 const conversation = computed(() => conversationStore.conversations.find((c) => c.id === props.id))
-const messages = computed(() => conversationStore.currentMessages)
+// 后台任务唤醒附注只给模型看（上下文里的用户轮次），界面消息流不展示——任务状态见输入框右上角胶囊
+const messages = computed(() => conversationStore.currentMessages.filter((m) => !isBgWakeNote(m)))
 /** 最近一轮回复的统计（done 事件带回；下一轮发送时由 store 清除） */
 const lastRoundStats = computed(() => (props.id ? conversationStore.roundStatsByConv[props.id] : undefined))
 
@@ -797,6 +800,8 @@ watch(thinkingText, () => {
 
 /** 贴底自动滚动：用户上翻即暂停，滚回底部（或发消息/切会话）后恢复 */
 const stickToBottom = ref(true)
+/** 后台任务弹层开着时隐藏「滚动到底部」钮（会压住弹层末行） */
+const bgPopOpen = ref(false)
 let lastScrollTop = 0
 
 function onListScroll() {
@@ -1303,7 +1308,7 @@ function onKeydown(e: KeyboardEvent) {
         <div v-if="messages.length === 0" class="empty">{{ t('chat.emptyMsg') }}</div>
       </div>
 
-      <button v-if="!stickToBottom" class="to-bottom" :title="t('chat.toBottom')" @click="jumpToBottom">
+      <button v-if="!stickToBottom && !bgPopOpen" class="to-bottom" :title="t('chat.toBottom')" @click="jumpToBottom">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 5v14M19 12l-7 7-7-7" />
         </svg>
@@ -1374,7 +1379,9 @@ function onKeydown(e: KeyboardEvent) {
     </div>
 
     <div v-if="pendingRequests.length > 0" class="op-requests">
-      <div v-for="r in pendingRequests" :key="r.requestId" class="op-card">
+      <!-- 排队式审批：一次只弹最早的一条，决定/超时消失后再弹下一条，余量在卡片上方提示 -->
+      <div v-if="pendingRequests.length > 1" class="op-queue-hint">{{ t('chat.opQueuedMore', { n: pendingRequests.length - 1 }) }}</div>
+      <div v-for="r in pendingRequests.slice(0, 1)" :key="r.requestId" class="op-card">
         <div class="op-head">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
             <path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" stroke-linecap="round" />
@@ -1491,6 +1498,8 @@ function onKeydown(e: KeyboardEvent) {
         <span class="quote-text">{{ t('chat.quoteOf', { name: quoteName(quote) }) }}：{{ quote.content }}</span>
         <button class="quote-remove" :title="t('chat.quoteRemove')" @click="quote = null">✕</button>
       </div>
+      <!-- 后台任务胶囊：输入框右上角（工具条行右端），会话里有 run_in_background 任务时显示，点开弹层管理 -->
+      <BackgroundTasksChip :conversation-id="props.id" @pop-change="bgPopOpen = $event" />
       <textarea
         ref="inputRef"
         v-model="draft"
@@ -2003,16 +2012,17 @@ function onKeydown(e: KeyboardEvent) {
     background: $bg-input;
   }
 
-  /* 系统标注（如微信会话的处理智能体切换记录）：居中弱化展示 */
+  /* 系统标注（成员提问代答留痕、微信处理智能体切换等）：居中弱化展示；注记可多行，pre-line 保住提问/答案结构 */
   .system-note {
     align-self: center;
     max-width: 80%;
     font-size: $font-size-xs;
     color: $text-tertiary;
     background: var(--c-bg-hover);
-    border-radius: 999px;
-    padding: 2px 12px;
+    border-radius: 14px;
+    padding: 4px 12px;
     text-align: center;
+    white-space: pre-line;
     word-break: break-all;
   }
 
@@ -2267,6 +2277,12 @@ function onKeydown(e: KeyboardEvent) {
   gap: $spacing-sm;
   padding: $spacing-sm $spacing-lg;
   border-top: 1px solid rgba(250, 157, 59, 0.25);
+
+  .op-queue-hint {
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+    text-align: center;
+  }
   background: rgba(250, 157, 59, 0.08);
   max-height: 320px;
   overflow-y: auto;
@@ -2726,6 +2742,20 @@ function onKeydown(e: KeyboardEvent) {
   display: flex;
   justify-content: flex-end;
   align-items: center;
+}
+
+// 后台任务胶囊：钉在输入框右上角（工具条行右端，.input-area 为 relative 定位锚点）
+.input-area .bg-chip {
+  position: absolute;
+  top: $spacing-sm;
+  right: $spacing-lg;
+  z-index: 6;
+}
+
+// 弹层从胶囊左下改为右下锚点展开（贴输入框右缘向左伸展，不溢出窗口）
+.input-area :deep(.bg-pop) {
+  left: auto;
+  right: 0;
 }
 
 /* 语音转文字按钮（发送按钮左侧）：按住说话，识别中绿色脉冲 */

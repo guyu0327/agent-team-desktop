@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SearchBar from '@/components/common/SearchBar.vue'
 import Avatar from '@/components/common/Avatar.vue'
@@ -9,6 +9,7 @@ import type { Agent } from '@/types'
 import { useAgentStore } from '@/stores/agent'
 import { useConversationStore } from '@/stores/conversation'
 import { useModelPresetStore } from '@/stores/modelPreset'
+import { useBuiltinAgentStore } from '@/stores/builtinAgent'
 import { confirmAction } from '@/composables/confirm'
 import { showToast } from '@/composables/toast'
 import { t } from '@/i18n'
@@ -18,8 +19,32 @@ const router = useRouter()
 const agentStore = useAgentStore()
 const conversationStore = useConversationStore()
 const presetStore = useModelPresetStore()
+const builtinStore = useBuiltinAgentStore()
 
 const searchQuery = ref('')
+
+// —— 系统内置智能体固定分组：分组展示固定在最底部，字段锁定仅模型可改（详情页 BuiltinDetail） ——
+const BUILTIN_GROUP_KEY = '__builtin__'
+
+onMounted(() => {
+  builtinStore.load().catch(() => {})
+  // 从消息页点头像等入口跳入时主动定位一次：此时 activeId 的值在 watch 注册前已就位，
+  // 之后不再变化（watch 不会触发）；若智能体列表尚未加载，agents.length 变化的 watch 会补定位
+  if (activeId.value) void locate(activeId.value)
+})
+
+/** 内置角色映射成列表行：id 带 builtin: 前缀与真实智能体区分，路由跳详情页 */
+const builtinRows = computed(() =>
+  builtinStore.agents.map((b) => ({
+    id: `builtin:${b.roleId}`,
+    roleId: b.roleId,
+    name: builtinStore.displayName(b),
+    avatar: b.avatar,
+    description: builtinStore.displayDescription(b),
+    presetName: b.presetName,
+    builtin: true,
+  })),
+)
 
 const COLLAPSE_KEY = 'contact-collapsed-groups'
 
@@ -58,9 +83,24 @@ const filteredAgents = computed(() => {
   })
 })
 
+const filteredBuiltins = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return builtinRows.value
+  return builtinRows.value.filter((b) => {
+    return (
+      b.name.toLowerCase().includes(q) ||
+      b.description.toLowerCase().includes(q) ||
+      b.presetName.toLowerCase().includes(q)
+    )
+  })
+})
+
 interface AgentGroup {
+  /** 折叠状态存储键：普通分组为分组名，内置分组为固定键（展示名随语言变化） */
+  key: string
   name: string
   agents: Agent[]
+  builtin?: boolean
 }
 
 const groups = computed<AgentGroup[]>(() => {
@@ -75,16 +115,69 @@ const groups = computed<AgentGroup[]>(() => {
       ungrouped.push(a)
     }
   }
-  const result: AgentGroup[] = [...named.entries()].map(([name, agents]) => ({ name, agents }))
-  if (ungrouped.length > 0) result.push({ name: t('contact.ungrouped'), agents: ungrouped })
+  const result: AgentGroup[] = [...named.entries()].map(([name, agents]) => ({ key: name, name, agents }))
+  if (ungrouped.length > 0) result.push({ key: t('contact.ungrouped'), name: t('contact.ungrouped'), agents: ungrouped })
+  // 系统内置固定分组：始终最底部
+  if (filteredBuiltins.value.length > 0) {
+    result.push({
+      key: BUILTIN_GROUP_KEY,
+      name: t('contact.builtinGroup'),
+      agents: filteredBuiltins.value as unknown as Agent[],
+      builtin: true,
+    })
+  }
   return result
 })
 
 const searching = computed(() => searchQuery.value.trim().length > 0)
 
-const activeId = computed(() =>
-  route.name === 'ContactDetail' || route.name === 'AgentEdit' ? (route.params.id as string) : null,
-)
+const activeId = computed(() => {
+  if (route.name === 'BuiltinDetail') return `builtin:${route.params.roleId as string}`
+  return route.name === 'ContactDetail' || route.name === 'AgentEdit' ? (route.params.id as string) : null
+})
+
+/** 列表行跳转目标：内置角色进内置详情页，普通智能体走原详情 */
+function linkOf(group: AgentGroup, agent: Agent): string {
+  if (group.builtin) return `/contact/builtin/${(agent as unknown as { roleId: string }).roleId}`
+  return `/contact/${agent.id}`
+}
+
+/** 条目的路由定位 id：普通智能体为 id，内置角色为 builtin:roleId（与 activeId 同构） */
+function routeIdOf(group: AgentGroup, agent: Agent): string {
+  return group.builtin ? `builtin:${(agent as unknown as { roleId: string }).roleId}` : agent.id
+}
+
+const listEl = ref<HTMLElement | null>(null)
+const flashId = ref<string | null>(null)
+
+/** 详情路由变化时左树定位：展开智能体所在分组（含持久化）、滚动到可视区并短暂高亮；搜索过滤态跳过 */
+async function locate(routeId: string) {
+  if (searching.value) return
+  const group = groups.value.find((g) => g.agents.some((a) => routeIdOf(g, a) === routeId))
+  if (!group) return
+  if (collapsed.value.has(group.key)) {
+    collapsed.value.delete(group.key)
+    localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...collapsed.value]))
+  }
+  await nextTick()
+  listEl.value?.querySelector(`[data-agent-id="${routeId}"]`)?.scrollIntoView({ block: 'center' })
+  flashId.value = routeId
+  window.setTimeout(() => {
+    if (flashId.value === routeId) flashId.value = null
+  }, 1600)
+}
+
+// 定位时机收敛：仅智能体列表「首次从空加载完成」时定位一次（覆盖外部跳入与页面刷新两个场景）；
+// 页内点击切换详情不再滚动打扰（用户点的条目本来就在视口内）
+watch(() => agentStore.agents.length, (len, oldLen) => {
+  if (len > 0 && !oldLen && activeId.value) void locate(activeId.value)
+})
+
+/** 右键菜单仅普通智能体：内置角色字段锁定，无需编辑/删除入口 */
+function onAgentCtx(e: MouseEvent, group: AgentGroup, agent: Agent) {
+  if (group.builtin) return
+  ctx.value = { x: e.clientX, y: e.clientY, agent }
+}
 
 // 智能体右键菜单
 const ctx = ref<{ x: number; y: number; agent: Agent } | null>(null)
@@ -147,7 +240,7 @@ async function onCtxSelect(key: string) {
   <div class="contact-module">
     <aside class="list-panel">
       <SearchBar v-model="searchQuery" :placeholder="t('contact.searchPlaceholder')" />
-      <div class="agent-list">
+      <div ref="listEl" class="agent-list">
         <router-link :to="`/contact/add`" class="add-link">
           <div class="add-row" :class="{ active: route.name === 'AgentAdd' }">
             <span class="add-icon">
@@ -159,27 +252,29 @@ async function onCtxSelect(key: string) {
           </div>
         </router-link>
 
-        <div v-for="group in groups" :key="group.name" class="group">
+        <div v-for="group in groups" :key="group.key" class="group">
           <button
             type="button"
             class="group-header"
             :title="searching ? t('contact.noCollapseWhileSearch') : undefined"
-            @click="!searching && toggleGroup(group.name)"
+            @click="!searching && toggleGroup(group.key)"
           >
-            <svg class="chevron" :class="{ expanded: searching || !collapsed.has(group.name) }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg class="chevron" :class="{ expanded: searching || !collapsed.has(group.key) }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 6l6 6-6 6" />
             </svg>
             <span class="group-name">{{ group.name }}</span>
             <span class="group-count">{{ group.agents.length }}</span>
           </button>
 
-          <template v-if="searching || !collapsed.has(group.name)">
+          <template v-if="searching || !collapsed.has(group.key)">
             <router-link
               v-for="agent in group.agents"
               :key="agent.id"
-              :to="`/contact/${agent.id}`"
+              :to="linkOf(group, agent)"
               class="agent-link"
-              @contextmenu.prevent="ctx = { x: $event.clientX, y: $event.clientY, agent }"
+              :class="{ flash: flashId === routeIdOf(group, agent) }"
+              :data-agent-id="routeIdOf(group, agent)"
+              @contextmenu.prevent="onAgentCtx($event, group, agent)"
             >
               <div class="agent-item" :class="{ active: agent.id === activeId }">
                 <Avatar :name="agent.name" :avatar="agent.avatar" :size="36" />
@@ -323,6 +418,21 @@ async function onCtxSelect(key: string) {
 
 .agent-link {
   display: block;
+
+  // 路由定位高亮：从聊天页点头像跳入时短暂点亮目标条目
+  &.flash {
+    animation: locate-flash 1.6s ease;
+  }
+}
+
+@keyframes locate-flash {
+  0%,
+  40% {
+    background: rgba(var(--c-primary-rgb), 0.18);
+  }
+  100% {
+    background: transparent;
+  }
 }
 
 .agent-item {

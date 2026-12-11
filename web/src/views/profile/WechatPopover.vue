@@ -15,6 +15,7 @@ import {
 import { confirmAction } from '@/composables/confirm'
 import AgentPickerModal from '@/components/common/AgentPickerModal.vue'
 import { t } from '@/i18n'
+import { showToast } from '@/composables/toast'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -56,8 +57,15 @@ async function refresh() {
 }
 
 /** 配置项点按即生效（每次全量提交，未在弹层暴露的字段原样回传） */
+let pendingSave = false
+
 async function saveConfig() {
-  if (!status.value || busy.value) return
+  if (!status.value) return
+  if (busy.value) {
+    // 请求在途期间的开关改动：完成后补提交一次，不再被静默丢弃
+    pendingSave = true
+    return
+  }
   busy.value = true
   try {
     fill(
@@ -70,10 +78,15 @@ async function saveConfig() {
         roundTimeoutMinutes: status.value.roundTimeoutMinutes,
       }),
     )
-  } catch {
-    /* 保存失败保持本地选择，下次修改一并提交 */
+  } catch (e) {
+    /* 保存失败保持本地选择，下次修改一并提交；轻提示让失败可感知 */
+    showToast(e instanceof Error && e.message ? e.message : t('common.opFailed'))
   } finally {
     busy.value = false
+    if (pendingSave) {
+      pendingSave = false
+      void saveConfig()
+    }
   }
 }
 

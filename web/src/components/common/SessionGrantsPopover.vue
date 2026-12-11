@@ -9,6 +9,7 @@ import { alertAction, confirmAction } from '@/composables/confirm'
 import { openLocalPath } from '@/api/desktop'
 import { showToast } from '@/composables/toast'
 import { useOutsideClose } from '@/composables/outsideClose'
+import { useConversationStore } from '@/stores/conversation'
 import { t } from '@/i18n'
 
 const props = defineProps<{ conversationId: string; mode: 'files' | 'tools' }>()
@@ -36,12 +37,10 @@ interface OpGroup {
   types: string[]
 }
 
-const opGroups = computed<OpGroup[]>(() => {
-  const groups: OpGroup[] = staticOpGroups.map((g) => ({ key: g.key, types: [...g.types] }))
-  const mcpTypes = mcpServers.value.filter((s) => s.enabled).map((s) => `mcp_${s.id}`)
-  if (mcpTypes.length > 0) groups.push({ key: 'mcp', types: mcpTypes })
-  return groups
-})
+const opGroups = computed<OpGroup[]>(() => staticOpGroups.map((g) => ({ key: g.key, types: [...g.types] })))
+
+/** MCP 授权行单独置底渲染（服务器会越接越多，避免把其余分组往下顶） */
+const mcpTypes = computed(() => mcpServers.value.filter((s) => s.enabled).map((s) => `mcp_${s.id}`))
 
 const isOpOn = (opType: string) => opGrants.value.some((g) => g.opType === opType)
 
@@ -109,6 +108,21 @@ async function toggleReview() {
 
 /** 开关即时生效：开＝主动授权（等同审批卡「本会话允许」），关＝撤销授权恢复弹卡；
  * 键鼠操控开启前弹确认框明示三件事（抢焦点/覆盖剪贴板/截屏见隐私），其余开关直接翻转 */
+// —— 任务计划确认：开关语义与其他工具行一致（开＝自动放行，关＝弹卡询问）。
+// 后端字段 planConfirm 与此相反（true＝拉群协作前要弹计划卡），这里取反映射；
+// 新会话默认 planConfirm=true，对应开关默认关（与其他工具一致：默认弹卡）
+const conversationStore = useConversationStore()
+const planAuto = computed(() => !(conversationStore.findConv(props.conversationId)?.planConfirm ?? true))
+
+async function togglePlanConfirm() {
+  try {
+    // 翻转写入：planAuto 是 planConfirm 的取反映射，把 planAuto 当前值写回即完成翻转
+    // （写 !planAuto 会把原值原样写回，开关永远切不动）
+    await conversationStore.setPlanConfirm(props.conversationId, planAuto.value)
+  } catch (e) {
+    alertAction(e instanceof Error ? e.message : t('common.opFailed'))
+  }
+}
 async function toggleOp(opType: string) {
   const on = isOpOn(opType)
   if (!on && opType === 'computer') {
@@ -199,6 +213,44 @@ async function revoke(grant: FileGrant) {
         <template v-for="g in opGroups" :key="g.key">
           <div class="group-label">{{ t(`grants.group_${g.key}`) }}</div>
           <div v-for="op in g.types" :key="op" class="grant-row">
+            <svg class="icon tool" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4L15 12l-3-3 2.7-2.7z" />
+            </svg>
+            <span class="grant-info">
+              <span class="grant-name">{{ opName(op) }}</span>
+              <span class="grant-path">{{ opSub(op) }}</span>
+            </span>
+            <span
+              class="switch"
+              :class="{ on: isOpOn(op) }"
+              :title="isOpOn(op) ? t('grants.switchOffTip') : t('grants.switchOnTip')"
+              @click="toggleOp(op)"
+            >
+              <span class="knob"></span>
+            </span>
+          </div>
+        </template>
+        <div class="group-label">{{ t('grants.group_collab') }}</div>
+        <div class="grant-row">
+          <svg class="icon tool" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M9 18h6M9 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2V17h6v-.3c0-.8.4-1.5 1-2A7 7 0 0 0 12 2z" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span class="grant-info">
+            <span class="grant-name">{{ t('chat.planConfirm') }}</span>
+            <span class="grant-path">{{ planAuto ? t('grants.autoPass') : t('grants.opOffHint') }}</span>
+          </span>
+          <span
+            class="switch"
+            :class="{ on: planAuto }"
+            :title="planAuto ? t('grants.switchOffTip') : t('grants.switchOnTip')"
+            @click="togglePlanConfirm"
+          >
+            <span class="knob"></span>
+          </span>
+        </div>
+        <template v-if="mcpTypes.length > 0">
+          <div class="group-label">{{ t('grants.group_mcp') }}</div>
+          <div v-for="op in mcpTypes" :key="op" class="grant-row">
             <svg class="icon tool" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
               <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4L15 12l-3-3 2.7-2.7z" />
             </svg>

@@ -8,11 +8,13 @@ import { useModelPresetStore } from '@/stores/modelPreset'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import { openSettings } from '@/composables/settingsModal'
 import ContextMeter from '@/views/chat/ContextMeter.vue'
+import BackgroundTasksChip from '@/views/chat/components/BackgroundTasksChip.vue'
 import { stopOrchestration } from '@/api/conversation'
 import type { Agent, AskRequest, Message, OpRequest, ScheduledTask } from '@/types'
 import MessageBubble from '@/components/common/MessageBubble.vue'
 import AskCard from '@/components/common/AskCard.vue'
 import { ensureTicker, formatRemaining, remainingSeconds } from '@/utils/countdown'
+import { isBgWakeNote } from '@/utils/messages'
 import { isSessionGrantableOp } from '@/utils/opTypes'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import Avatar from '@/components/common/Avatar.vue'
@@ -82,9 +84,9 @@ const conversation = computed(() => conversationStore.findConv(props.id))
 
 const messages = computed(() => conversationStore.currentMessages)
 
-/** 任务触发的合成消息（user 轮次带 taskId）不在前端展示，只看执行结果 */
+/** 任务触发的合成消息（user 轮次带 taskId）不在前端展示，只看执行结果；后台任务唤醒附注同理（仅模型上下文可见） */
 const visibleMessages = computed(() =>
-  messages.value.filter((m) => !(m.senderType === 'user' && m.taskId)),
+  messages.value.filter((m) => !(m.senderType === 'user' && m.taskId) && !isBgWakeNote(m)),
 )
 
 watch(conversation, (conv) => {
@@ -290,6 +292,8 @@ watch(thinkingText, () => {
 
 /** 贴底自动滚动：上翻暂停，滚回底部或切换会话后恢复 */
 const stickToBottom = ref(true)
+/** 后台任务弹层开着时隐藏「滚动到底部」钮（会压住弹层末行） */
+const bgPopOpen = ref(false)
 let lastScrollTop = 0
 
 function onListScroll() {
@@ -365,6 +369,8 @@ watch(
   (taskId) => {
     conversationStore.setTaskFilter(typeof taskId === 'string' && taskId ? taskId : null)
   },
+  // 刷新/深链进来时 URL 已带 ?task=，之后 query 不再变化——缺 immediate 筛选永不生效
+  { immediate: true },
 )
 
 watch(
@@ -582,6 +588,8 @@ async function onMoreSelect(key: string) {
           </span>
           <span v-if="compressErrOpen && compressError" class="compress-err-pop">{{ compressError }}</span>
         </span>
+        <!-- 后台任务胶囊（弹层向下展开）：任务会话里 run_in_background 的进程在这里管理 -->
+        <BackgroundTasksChip v-if="conversation" :conversation-id="conversation.id" direction="down" @pop-change="bgPopOpen = $event" />
       </span>
       <button class="head-more" :title="t('common.more')" @click.stop="openMore($event)">
         <svg viewBox="0 0 24 24" fill="currentColor">
@@ -610,7 +618,9 @@ async function onMoreSelect(key: string) {
           <div v-if="shouldShowDivider(i)" class="time-divider">
             {{ formatDividerTime(msg.timestamp) }}
           </div>
+          <div v-if="msg.senderType === 'system'" class="system-note">{{ msg.content }}</div>
           <MessageBubble
+            v-else
             :message="msg"
             :self="isSelf(msg)"
             :sender-name="senderInfo(msg).name"
@@ -659,7 +669,7 @@ async function onMoreSelect(key: string) {
         <div v-if="visibleMessages.length === 0" class="empty">{{ t('tasks.emptyResult') }}</div>
       </div>
 
-      <button v-if="!stickToBottom" class="to-bottom" :title="t('chat.toBottom')" @click="jumpToBottom">
+      <button v-if="!stickToBottom && !bgPopOpen" class="to-bottom" :title="t('chat.toBottom')" @click="jumpToBottom">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 5v14M19 12l-7 7-7-7" />
         </svg>
@@ -1046,6 +1056,20 @@ async function onMoreSelect(key: string) {
     align-self: center;
     font-size: $font-size-xs;
     color: $text-tertiary;
+  }
+
+  /* 系统标注与后台任务唤醒附注：居中弱化展示（与聊天页同款） */
+  .system-note {
+    align-self: center;
+    max-width: 80%;
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+    background: var(--c-bg-hover);
+    border-radius: 14px;
+    padding: 4px 12px;
+    text-align: center;
+    white-space: pre-line;
+    word-break: break-all;
   }
 
   .empty {

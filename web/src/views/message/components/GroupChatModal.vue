@@ -4,6 +4,7 @@ import { useAgentStore } from '@/stores/agent'
 import { useConversationStore } from '@/stores/conversation'
 import { useModelPresetStore } from '@/stores/modelPreset'
 import Avatar from '@/components/common/Avatar.vue'
+import { showToast } from '@/composables/toast'
 import type { Agent } from '@/types'
 import { t } from '@/i18n'
 
@@ -75,15 +76,24 @@ function toggle(id: string) {
   syncHost()
 }
 
+const creating = ref(false)
+
 async function create() {
-  if (!canCreate.value) return
-  const conv = await conversationStore.createGroup(
-    name.value.trim() || t('message.unnamed'),
-    selectedIds.value,
-    'passive',
-    hostId.value || null,
-  )
-  emit('created', conv.id)
+  if (!canCreate.value || creating.value) return
+  creating.value = true
+  try {
+    const conv = await conversationStore.createGroup(
+      name.value.trim() || t('message.unnamed'),
+      selectedIds.value,
+      'passive',
+      hostId.value || null,
+    )
+    emit('created', conv.id)
+  } catch (e) {
+    showToast(e instanceof Error && e.message ? e.message : t('common.opFailed'))
+  } finally {
+    creating.value = false
+  }
 }
 </script>
 
@@ -169,7 +179,7 @@ async function create() {
 
       <div class="actions">
         <button class="btn" @click="emit('close')">{{ t('common.cancel') }}</button>
-        <button class="btn primary" :disabled="!canCreate" @click="create">{{ t('message.create') }}</button>
+        <button class="btn primary" :disabled="!canCreate || creating" @click="create">{{ t('message.create') }}</button>
       </div>
     </div>
   </div>

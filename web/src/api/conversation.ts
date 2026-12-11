@@ -84,6 +84,11 @@ export function renameConversation(id: string, name: string): Promise<void> {
   return request(`/conversations/${id}/name`, { method: 'PUT', body: { name } })
 }
 
+/** 手动重新生成 AI 会话标题（历史会话详情页）：服务端同步概括对话主题，返回新名称 */
+export function regenerateConversationTitle(id: string): Promise<{ name: string }> {
+  return request(`/conversations/${id}/title`, { method: 'POST', body: {} })
+}
+
 export function pinConversation(id: string, pinned: boolean): Promise<void> {
   return request(`/conversations/${id}/pin`, { method: 'PUT', body: { pinned } })
 }
@@ -234,15 +239,20 @@ export interface SendStreamHandlers {
   onToolActivity?(e: ToolActivityEvent): void
   /** 系统标注消息（微信通道切换处理智能体等），渲染为居中分隔条 */
   onSystemNote?(msg: Message): void
-  /** 回合开始时推送本轮注入上下文的字符量与压缩预算（输入区指示条显示「离压缩还有多远」） */
-  onContextSize?(e: { conversationId: string; chars: number; budget: number; sys: number; tools: number; msgs: number }): void
+  /** 回合开始/模型调用结束时推送本轮注入上下文与压缩预算（输入区指示条显示「离压缩还有多远」）；real=true 即总量为 provider 实测 token（精确值） */
+  onContextSize?(e: { conversationId: string; chars: number; budget: number; sys: number; tools: number; msgs: number; real?: boolean }): void
   /** 上下文压缩开始（后台执行不阻塞回复：上下文指示条上转圈） */
   onCompressStart?(e: { conversationId: string }): void
   /** 压缩结束；ok=false 即失败（本轮按预算截断历史照常回复，指示条转圈变红色叹号、error 点击可看） */
   onCompressEnd?(e: { conversationId: string; ok: boolean; error?: string }): void
+  /** 后台任务终结（自然退出/被终止）：任务胶囊刷新状态；自然成功结束还会另有唤醒回合进来 */
+  onBgTaskEnd?(e: { conversationId: string; taskId: string; ok: boolean; stopped: boolean; exitCode: number }): void
   /** 回合结束；e.interjected=true 为插话回执流（消息已落库并扇出，主轮仍在流式，勿做回合收尾）；
    *  e.roundStats 为本轮统计（耗时/工具调用/被拒审批），输入区上方浅色一行展示 */
   onDone?(e?: { interjected?: boolean; roundStats?: RoundStats }): void
+  /** SSE 断开（EventSource 自动重连）：软中断——只清可由快照重放恢复的瞬态，保留审批/计划/提问卡
+   *  （重放不含卡类事件，清了即永久丢失；卡片到点由响应式过期过滤自行消失） */
+  onInterrupt?(): void
   /** 任务计划确认卡（编排者 submit_plan 提交，批准/取消后协作才推进） */
   onPlanRequest?(e: PlanRequest): void
 }
@@ -391,6 +401,9 @@ function dispatch(block: SseBlock, handlers: SendStreamHandlers) {
     case 'compress_end':
       handlers.onCompressEnd?.(payload)
       break
+    case 'bgtask_end':
+      handlers.onBgTaskEnd?.(payload)
+      break
     case 'done':
       handlers.onDone?.(payload)
       break
@@ -406,7 +419,7 @@ const STREAM_EVENTS = [
   'discussion_start', 'discussion_end', 'op_request', 'ask_user',
   'image_start', 'image_end',
   'web_activity', 'browser_activity', 'tool_activity', 'system_note', 'context_size',
-  'compress_start', 'compress_end', 'done', 'plan_request',
+  'compress_start', 'compress_end', 'bgtask_end', 'done', 'plan_request',
 ] as const
 
 /**
@@ -422,9 +435,9 @@ export function subscribeConversationEvents(conversationId: string, handlers: Se
     })
   }
   es.onerror = () => {
-    // 后端异常收尾不发 done（连接直接断开）：按结束处理清掉「协作中」横幅；
-    // 若回合实际仍在进行，EventSource 自动重连后由快照重放恢复状态
-    handlers.onDone?.()
+    // 瞬断/异常断开：不做回合收尾（计划/审批/提问卡不可由重放恢复，按 done 清场会永久丢卡），
+    // 只软中断可恢复的瞬态；EventSource 自动重连后由快照重放恢复「进行中」状态
+    handlers.onInterrupt?.()
   }
   return () => es.close()
 }

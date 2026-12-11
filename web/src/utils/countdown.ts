@@ -1,7 +1,8 @@
 import { ref } from 'vue'
 
-/** 全局秒级心跳：所有卡牌倒计时共用一个 ticker，避免每卡一个定时器 */
-const now = ref(Date.now())
+/** 全局秒级心跳：所有卡牌倒计时共用一个 ticker，避免每卡一个定时器。
+ *  过期卡过滤也读它——Date.now() 不具响应性，卡片列表的 computed 不会因超时而重算 */
+export const now = ref(Date.now())
 let started = false
 
 export function ensureTicker() {

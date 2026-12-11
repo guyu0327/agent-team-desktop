@@ -7,6 +7,7 @@ import {
   listModelPresets,
   updateModelPreset,
 } from '@/api/modelPreset'
+import { useBuiltinAgentStore } from './builtinAgent'
 
 export const useModelPresetStore = defineStore('modelPreset', () => {
   const presets = ref<ModelPreset[]>([])
@@ -35,6 +36,9 @@ export const useModelPresetStore = defineStore('modelPreset', () => {
   async function removePreset(id: string) {
     await deleteModelPreset(id)
     presets.value = presets.value.filter((p) => p.id !== id)
+    // 指定该模型的内置角色（工具审批器等）立即重拉：列表模型名随之回落显示，
+    // 详情页草稿也在下次进入时按有效模型归一为「自动」
+    useBuiltinAgentStore().load(true).catch(() => {})
   }
 
   return { presets, findById, loadPresets, addPreset, updatePresetById, removePreset }

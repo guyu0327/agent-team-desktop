@@ -30,7 +30,7 @@ export interface DesktopBridge {
   getLoginItem?: () => Promise<boolean>
   setLoginItem?: (open: boolean) => Promise<boolean>
   /** 系统设置：切换主题外观（同步原生标题栏配色并持久化），返回实际生效主题 */
-  setTheme?: (theme: 'dark' | 'light') => Promise<'dark' | 'light'>
+  setTheme?: (theme: 'system' | 'dark' | 'light') => Promise<'system' | 'dark' | 'light'>
   /** 拖拽文件转本机绝对路径（同步），仅桌面模式可用 */
   pathForFile?: (file: File) => string
   /** 自绘红绿灯（macOS）：窗口最小化 / 缩放 */

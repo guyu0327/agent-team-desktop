@@ -11,6 +11,15 @@ export const useHistoryStore = defineStore('history', () => {
   const archived = ref<Conversation[]>([])
   const loading = ref(false)
 
+  /**
+   * 定位跳转信号：外部入口（聊天页历史弹层点单条等）请求历史页把左树定位到该会话——
+   * 由 HistoryView 响应（展开分组/滚动/高亮）后清空；历史页内的点击不设信号、不触发定位
+   */
+  const jumpTargetId = ref<string | null>(null)
+  function requestJump(id: string) {
+    jumpTargetId.value = id
+  }
+
   async function loadArchived(agentId?: string) {
     loading.value = true
     try {
@@ -34,5 +43,5 @@ export const useHistoryStore = defineStore('history', () => {
     return conv
   }
 
-  return { archived, loading, loadArchived, deleteArchived, restore }
+  return { archived, loading, jumpTargetId, requestJump, loadArchived, deleteArchived, restore }
 })

@@ -133,6 +133,26 @@ html[data-theme='light'] select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23999999' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
+/* 原生数字滚动按钮在暗色下是白块，暗色下反色成深灰，悬停时提亮 */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  opacity: 0.6;
+
+  &:hover {
+    opacity: 1;
+  }
+}
+
+html[data-theme='dark'] input[type='number']::-webkit-inner-spin-button,
+html[data-theme='dark'] input[type='number']::-webkit-outer-spin-button {
+  filter: invert(1) opacity(0.5);
+}
+
+html[data-theme='dark'] input[type='number']::-webkit-inner-spin-button:hover,
+html[data-theme='dark'] input[type='number']::-webkit-outer-spin-button:hover {
+  filter: invert(1) opacity(1);
+}
+
 /* 禁用/只读输入框：文字灰化并显示不可点击光标，一眼可辨不可编辑 */
 .input:disabled,
 .input[readonly] {
@@ -222,4 +242,186 @@ html .driver-popover .driver-popover-next-btn {
 /* 聚光提示箭头颜色无法跟随主题圆角卡片，直接隐藏更干净 */
 html .driver-popover-arrow {
   display: none;
+}
+
+/* Markdown 代码块：utils/markdown.ts 渲染出统一结构（顶栏 = 语言标签 + 复制按钮），
+   气泡与技能页共用；包裹层承载背景与圆角，pre 自身透明贴合顶栏。
+   浅色主题下代码区保持深底浅字（对照页面浅底，比半透明灰底更清晰） */
+.code-block {
+  margin: 0.5em 0;
+  border-radius: $radius-sm;
+  background: rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+
+  .code-head {
+    display: flex;
+    align-items: center;
+    padding: 3px 8px 3px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .code-lang {
+    font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.55);
+    user-select: none;
+  }
+
+  pre {
+    margin: 0;
+    padding: $spacing-md;
+    background: none;
+    overflow-x: auto;
+  }
+
+  pre code {
+    padding: 0;
+    background: none;
+    font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+    font-size: 0.88em;
+    line-height: 1.6;
+  }
+}
+
+.code-copy-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: $radius-sm;
+  background: none;
+  color: rgba(255, 255, 255, 0.55);
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+
+  svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .copy-tip {
+    display: none;
+    font-family: inherit;
+  }
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.9);
+  }
+
+  &.copied {
+    color: var(--c-primary);
+
+    .copy-tip {
+      display: inline;
+    }
+  }
+
+  &.copy-fail {
+    color: #e05a5a;
+
+    .copy-tip {
+      display: inline;
+    }
+  }
+}
+
+html[data-theme='light'] {
+  .code-block {
+    background: #262626;
+  }
+
+  .code-block pre {
+    color: rgba(230, 230, 230, 0.9);
+  }
+}
+
+/* highlight.js token 配色（One Dark 系）：代码块在两套主题下都是深底，
+   一套深底浅字配色通吃；未列出的 token 沿用 pre 默认前景色 */
+.code-block .hljs {
+  color: rgba(230, 230, 230, 0.9);
+}
+
+.code-block {
+  .hljs-comment,
+  .hljs-quote {
+    color: #7f848e;
+    font-style: italic;
+  }
+
+  .hljs-keyword,
+  .hljs-selector-tag,
+  .hljs-literal,
+  .hljs-section,
+  .hljs-doctag,
+  .hljs-type,
+  .hljs-name {
+    color: #c678dd;
+  }
+
+  .hljs-string,
+  .hljs-regexp,
+  .hljs-link,
+  .hljs-addition {
+    color: #98c379;
+  }
+
+  .hljs-number,
+  .hljs-symbol,
+  .hljs-bullet,
+  .hljs-meta,
+  .hljs-attr {
+    color: #d19a66;
+  }
+
+  .hljs-title,
+  .hljs-title.function_,
+  .hljs-built_in,
+  .hljs-params {
+    color: #61afef;
+  }
+
+  .hljs-title.class_,
+  .hljs-title.id_,
+  .hljs-selector-id,
+  .hljs-selector-class {
+    color: #e5c07b;
+  }
+
+  .hljs-variable,
+  .hljs-template-variable,
+  .hljs-code,
+  .hljs-deletion {
+    color: #e06c75;
+  }
+
+  .hljs-formula {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .hljs-emphasis {
+    font-style: italic;
+  }
+
+  .hljs-strong {
+    font-weight: 600;
+  }
+}
+
+/* 正文文本节点里的本地文件路径（utils/markdown.ts 转出的可点链接）：
+   与工具折叠条里的路径一致，点击用系统默认方式打开；长路径允许折行 */
+.file-link {
+  color: var(--c-primary);
+  cursor: pointer;
+  word-break: break-all;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+
+  &:hover {
+    text-decoration-style: solid;
+  }
 }

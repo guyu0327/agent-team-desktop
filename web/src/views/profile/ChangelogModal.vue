@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { APP_VERSION } from '@/constants/app'
-import { CHANGELOG } from './changelog'
+import { CHANGELOG, changelogText } from './changelog'
 import { t } from '@/i18n'
 
 const emit = defineEmits<{ close: [] }>()
@@ -10,7 +10,7 @@ const emit = defineEmits<{ close: [] }>()
 const maskDown = ref(false)
 const maskUp = ref(false)
 
-/** 条目按首个「：」拆成 主题 + 详情；无「：」的条目不可展开 */
+/** 条目按首个冒号（中/英）拆成 主题 + 详情；无冒号的条目不可展开 */
 interface StructuredItem {
   topic: string
   detail: string
@@ -20,8 +20,10 @@ const structured = computed(() =>
   CHANGELOG.map((entry) => ({
     ...entry,
     items: entry.items.map<StructuredItem>((item) => {
-      const i = item.indexOf('：')
-      return i <= 0 ? { topic: item, detail: '' } : { topic: item.slice(0, i), detail: item.slice(i + 1) }
+      const text = changelogText(item)
+      // 分隔符统一为英文冒号+空格（zh 文件已归一），条目详情内部的冒号不受影响
+      const i = text.indexOf(': ')
+      return i <= 0 ? { topic: text, detail: '' } : { topic: text.slice(0, i), detail: text.slice(i + 2) }
     }),
   })),
 )
@@ -53,7 +55,7 @@ function toggleItem(date: string, idx: number) {
             <span v-if="entry.date.replaceAll('-', '.') === APP_VERSION" class="current-chip">{{ t('changelog.currentVersion') }}</span>
           </div>
           <ol class="items">
-            <li v-for="(item, idx) in entry.items" :key="item.topic" :class="{ expandable: !!item.detail }">
+            <li v-for="(item, idx) in entry.items" :key="`${entry.date}#${idx}`" :class="{ expandable: !!item.detail }">
               <button
                 v-if="item.detail"
                 class="item-toggle"

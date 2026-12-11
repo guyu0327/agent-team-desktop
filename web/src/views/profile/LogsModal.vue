@@ -35,6 +35,7 @@ const LOG_TYPES = computed<{ value: string; label: string }[]>(() => [
   { value: 'coordination', label: t('logs.typeCoordination') },
   { value: 'discussion', label: t('logs.typeDiscussion') },
   { value: 'task', label: t('logs.typeTask') },
+  { value: 'bg_task', label: t('logs.typeBgTask') },
   { value: 'compact', label: t('logs.typeCompact') },
   { value: 'image', label: t('logs.typeImage') },
   { value: 'wechat', label: t('logs.typeWechat') },
@@ -108,6 +109,7 @@ function toggleCleanupType(value: string) {
 }
 
 const cleanupCount = ref<number | null>(null)
+let estimateSeq = 0
 
 /** 实时统计将清理多少条（与清理同口径只数不删）；未选类型时不显示 */
 async function estimate() {
@@ -115,11 +117,14 @@ async function estimate() {
     cleanupCount.value = null
     return
   }
+  // 迟到响应守卫：快速切换类型/范围时旧请求后到会覆盖新值（同 StorageModal 的 estimateSeq 口径）
+  const seq = ++estimateSeq
   try {
     const r = await estimateCleanup([...cleanupTypes.value], CLEANUP_RANGE_DAYS[cleanupRange.value] ?? null)
+    if (seq !== estimateSeq) return
     cleanupCount.value = r.count
   } catch {
-    cleanupCount.value = null
+    if (seq === estimateSeq) cleanupCount.value = null
   }
 }
 
@@ -672,6 +677,12 @@ onMounted(() => void load(true))
   .t-reply & {
     background: rgba(255, 153, 0, 0.15);
     color: #ffb84d;
+  }
+
+  .t-task &,
+  .t-bg_task & {
+    background: rgba(26, 115, 232, 0.16);
+    color: #7cabff;
   }
 }
 

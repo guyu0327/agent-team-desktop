@@ -30,14 +30,29 @@ export function getWorkspaceMigrateProgress(): Promise<WorkspaceMigrateProgress>
 export interface CoordinationLimits {
   overallMinutes: number
   memberMinutes: number
+  idleMinutes: number
 }
 
 export function getCoordinationLimits(): Promise<CoordinationLimits> {
   return request('/settings/coordination')
 }
 
-export function updateCoordinationLimits(overallMinutes: number, memberMinutes: number): Promise<CoordinationLimits> {
-  return request('/settings/coordination', { method: 'PUT', body: { overallMinutes, memberMinutes } })
+export function updateCoordinationLimits(overallMinutes: number, memberMinutes: number, idleMinutes: number): Promise<CoordinationLimits> {
+  return request('/settings/coordination', { method: 'PUT', body: { overallMinutes, memberMinutes, idleMinutes } })
+}
+
+/** 网络代理：直接连接(direct)/跟随系统(system)/手动配置(manual)，修改即时生效 */
+export interface OutboundProxy {
+  mode: 'direct' | 'system' | 'manual'
+  address: string
+}
+
+export function getOutboundProxy(): Promise<OutboundProxy> {
+  return request('/settings/outbound-proxy')
+}
+
+export function updateOutboundProxy(mode: OutboundProxy['mode'], address = ''): Promise<OutboundProxy> {
+  return request('/settings/outbound-proxy', { method: 'PUT', body: { mode, address } })
 }
 
 export interface ContextCompression {
@@ -51,6 +66,11 @@ export function getContextCompression(): Promise<ContextCompression> {
 
 export function updateContextCompression(enabled: boolean, budgetChars: number): Promise<ContextCompression> {
   return request('/settings/context-compression', { method: 'PUT', body: { enabled, budgetChars } })
+}
+
+/** 界面语言（zh/en）：同步给后端，智能体的回复语言跟随此设置 */
+export function setSystemLanguage(language: 'zh' | 'en'): Promise<{ language: string }> {
+  return request('/settings/language', { method: 'PUT', body: { language } })
 }
 
 /** 浏览器自动化设置：headless=false 时弹出真实浏览器窗口供用户围观 AI 操作；persistLogin 保持网站登录态；whitelist 域名免审批 */
