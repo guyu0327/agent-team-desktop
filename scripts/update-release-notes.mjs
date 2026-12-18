@@ -6,10 +6,11 @@ import { readFileSync, writeFileSync } from 'node:fs'
 
 const source = readFileSync('web/src/views/profile/changelog.zh.ts', 'utf8')
 
-// 第一个组的边界：version: '...' 开头，到第一处组级收尾「\n    ],\n  },」为止
-const versionMatch = /version:\s*'([^']*)'/.exec(source)
+// 发布组的边界：第一个「非空」version 的组（排在前面的空 version 是「开发中」组，跳过），
+// 到该组第一处组级收尾「\n    ],\n  },」为止——从 entries 起切区域，组级 date 不会混进日条目
+const versionMatch = [...source.matchAll(/version:\s*'([^']*)'/g)].find((m) => m[1])
 if (!versionMatch) {
-  console.error('未找到版本组（version 字段）')
+  console.error('未找到已命名的版本组（version 字段非空）')
   process.exit(1)
 }
 const entriesStart = source.indexOf('entries: [', versionMatch.index)

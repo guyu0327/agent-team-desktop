@@ -8,6 +8,11 @@ export const ENTRIES_EN: {
   {
     version: '',
     date: '',
+    entries: [],
+  },
+  {
+    version: 'v1.0.10',
+    date: '2026-12-18',
     entries: [
       {
         date: '2026-12-18',
