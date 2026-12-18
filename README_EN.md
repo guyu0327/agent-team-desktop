@@ -10,6 +10,10 @@ A locally deployed desktop client: an Electron window hosting a Vue 3 front end 
 
 Download the latest Windows installer (bundled JRE, no Java required) from the [**Releases**](https://github.com/guyu0327/agent-team-desktop/releases) page.
 
+## Documentation
+
+- [User manual](https://guyu0327.github.io/agent-team-desktop/): read online (GitHub Pages, published from this repo's `docs/` directory; the page is generated from [`docs/manual.md`](docs/manual.md) by [`scripts/build-manual.mjs`](scripts/build-manual.mjs) — rerun `npm run build:manual` after editing the manual)
+
 ## Related Repositories
 
 - [agent-team-server](https://github.com/guyu0327/agent-team-server): Spring Boot backend (orchestration, conversations, messages, SSE)
@@ -25,7 +29,9 @@ Download the latest Windows installer (bundled JRE, no Java required) from the [
   - One-click "Test Connection": sends a real message to verify connectivity, shows round-trip time and the echoed reply on success, and the failure reason otherwise (when editing, leaving the key empty reuses the stored key; chat models only)
   - "Apply to Agents in Bulk": via list context menu or detail page, rebind multiple agents in one go (chat model → chat model, image model → image model)
   - One-sentence agent creation: describe the agent you want in one sentence, pick an existing chat model, and name/avatar/group/bio/system prompt/temperature are auto-filled (still editable; model & skills remain manual; remembers the last generation model used successfully)
-  - Agent avatars support custom text and background color: click the avatar area on the edit page to change (auto color palette available); non-customized avatars render the first character of the name on a hash-derived color; legacy avatar values such as group-creation emojis render as the emoji on a hash color
+  - Agent avatars support custom text and background color: click the avatar area on the edit page to change (auto color palette available); non-customized avatars materialize the hash-derived color of the creation-time name into the database on creation (clone included) and keep it across renames (existing rows migrate on load); a custom color always wins; legacy avatar values such as group-creation emojis render as the emoji on a hash color
+  - Agent context menu "Clone": a full copy of everything but the id (avatar/group/description/model & image presets/system prompt/temperature/reply length range/skill bindings), only the name becomes "original-Clone", and the clone sorts right below its source (local anchor keeps the placement across restarts)
+  - Deleting an agent shows its impact first: when it still takes part in chats, the confirm dialog lists the counts ("still in N private chats, M groups") and consequences (private chats deleted with history, agent removed from groups); with no chats left the generic copy stays; groups dropping under 2 members dissolve automatically (with chat history, archived as usual) and a toast names the dissolved groups afterwards
 - **Agent Skills**
   - Write skill documents in Markdown on the "Skills" page (Agent Skills open standard: folder + SKILL.md frontmatter name/description + body, optional auxiliary files with one-click "open folder"), enable globally or per agent (checkboxes synced in the edit form); skill changes take effect immediately without restart
   - The canonical skill library lives in `~/.agents/skills/` (vendor-neutral location) and automatically scans vendor directories such as `~/.claude/skills/`, `~/.cursor/skills/`, `~/.gemini/skills/` (only if present) — skills from all four roots appear on the Skills page and are available to agents; non-canonical skills carry a source badge, and same-name skills shadow each other by priority (canonical wins)
@@ -49,6 +55,7 @@ Download the latest Windows installer (bundled JRE, no Java required) from the [
   - **Coordinator is a conversation role; anyone can spin up a team**: in 1:1 chat, any agent that needs help automatically runs `create_team`; in passive group chat the "coordinator" divides up the work — groups are created as passive with a coordinator (default: first checked member, changeable in the popover), and the "Coordinator" tag under a member in the group menu swaps it anytime; with no coordinator set, everyone replies in turn; switch to free discussion in the group menu (everyone relays in turn, coordinator role sleeps; switching back to passive restores it). Whoever spins up the team becomes its coordinator by default. The old global "Coordinator" identity on agents is retired
   - Group chat supports free discussion, coordinator collaboration, member @-mentions and pinning; while a reply is streaming, the send button becomes "Stop" to cut it off anytime (collaboration/discussion stop via the top banner)
   - **Sending a message mid-reply is an "interjection"**: it is persisted and shown immediately instead of silently queuing; once the current member finishes the reply in progress, the remaining plan is voided and the interjection becomes the new trigger — same agent continues in 1:1 chat, passive groups re-select responders based on the interjection (whoever is @-mentioned answers), free discussion re-selects the next speaker; interjections can stack, and the input box shows "Enter to interject" during a reply
+  - **Show earlier messages**: the message area loads only the latest 50 at first; a "Show earlier messages" button at the top pages back by cursor (50 at a time, viewport anchored on prepend so nothing jumps) and hides itself once everything is loaded; the task chat page shares the same behavior
   - **Quote reply**: right-click any message and pick "Quote" to render a quoted block inside the reply bubble (sender + original text snapshot persisted with the message; later renames/deletions don't affect the display); the model receives the quoted context too, so it knows which message you're responding to
   - The 1:1 chat top banner shows "Executing task" by state and switches to "Coordinating team" the moment a team is actually created (create_team); switching pages/re-entering restores the banner per current mode
   - Clicking an agent message's avatar opens its detail page (except yourself and QQ external members), with the contacts tree auto-locating and highlighting the agent's group; right-click an avatar inside a group for the @-mention menu; the group title "(N members)" is clickable for the member list (coordinator badge and first, identical for regular groups and task groups)
@@ -146,12 +153,14 @@ Download the latest Windows installer (bundled JRE, no Java required) from the [
 - **File Management & Primary Workspace Migration**: Settings → Data & Workspace "Primary workspace" row's "Manage" opens the file management dialog — category breakdown of workspace disk usage (browser cache / computer cache / generated artifacts / agent files / QQ received / WeChat received / browser login state), sorted by size, all cleanable (login state is a one-click clean with reveal-in-folder; others support per-category checkboxes or by-time/by-file fine-grained cleanup), scans run in parallel with cached results shown instantly, plus direct "open workspace"; "Auto clean" checks daily and clears expired browser screenshots / computer screenshots / generated artifacts (agent files and QQ/WeChat received are work products, manual only); changing the primary workspace directory optionally migrates existing data — full move in the background with a live progress bar (dialog locked against misclicks), references rewritten afterwards (failed files keep pointing at the old location, never broken), cross-drive moves supported; legacy QQ/WeChat received dirs auto-move up to the workspace root
 - **Runtime Logs**: Settings → "Data & Workspace" views key backend logs (types sorted by severity), filterable by type/time range; background-task interruptions and completions are recorded under a dedicated "Background task" type (with the full command and exit code, distinct from scheduled tasks); "Collection Settings" toggles capture and a type whitelist (unchecked types skip the DB), "Clean Logs" supports manual cleanup by type & range; logs auto-expire after 30 days
 - **System Settings**: launch at login, dark/light theme, language; workspace files and granted dirs open with system defaults in one click
+- **App Update**: every launch automatically checks GitHub Releases (silent on failure); a newly found version pops a global update dialog showing the release notes with two buttons — "Download page" opens the system browser for a manual install (dialog stays open), or "Update now" downloads the installer in app (live progress bar; closing the dialog keeps the download running); once downloaded the dialog asks "quit the app and install now?" and only a confirmation hands over to the system installer — never auto-installs; with a pending update the sidebar settings entry and the About nav item show a red dot, with a red "New version" tag beside the version number (click to reopen the dialog); a failed download shows a red retry note in the dialog; release notes are baked into latest.yml by electron-builder at packaging time from build/release-notes.md (generated from the Chinese changelog by scripts/update-release-notes.mjs; a release uploads the installer + latest.yml + delta blockmap together)
 
 ## Architecture
 
 ```
 agent-team-desktop (this project, Electron shell)
-├── main.js               Main process: launch/monitor backend, boot splash, single-instance lock, local access token, dual-platform custom title bar (Windows overlay / macOS custom traffic lights), system settings (theme / launch at login)
+├── main.js               Main process: launch/monitor backend, boot splash, single-instance lock, local access token, dual-platform self-drawn title bar and window buttons, system settings (theme / launch at login)
+├── update-service.js     App update service: launch & manual checks against GitHub Releases, state pushes for the global dialog and settings page, in-app download and quit-to-install (shared by main and the self-test shell)
 ├── preload.js            Injects window.agentTeam into the renderer (apiBase + token, native file pickers, pathForFile drag resolution, clipboard image saving, shell openPath / showItemInFolder)
 ├── boot.html             Boot splash before the backend is ready
 ├── web/                  Vue 3 front-end source (git subtree; built output web/dist is not committed)
@@ -178,14 +187,14 @@ agent-team-desktop (this project, Electron shell)
 ### Tray & Close Behavior
 
 - The app lives in the system tray: left-click recalls the main window, right-click menu (show main window / quit)
-- Clicking close (Windows system button, macOS custom traffic lights) pops an in-app confirm: minimize to tray (backend keeps running) or quit (stops the backend); check "Don't ask again" to apply directly thereafter
+- Clicking close (window buttons are self-drawn on both Windows and macOS) pops an in-app confirm: minimize to tray (backend keeps running) or quit (stops the backend); check "Don't ask again" to apply directly thereafter
 - Settings → System → "When closing the window" changes it anytime (ask every time / minimize to tray / quit; shares the same preference as the confirm)
 - External http(s) links (e.g. model consoles) always open in the system browser
 
 ### Custom Title Bar
 
 - Both platforms hide the native title bar for a custom-drawn one
-- Windows: `titleBarOverlay` keeps system-drawn min/max/close; icon + name + version render as a low-key title strip by the front end (system button colors sync with theme switches)
+- Windows: the top-right min/max/close buttons and the title strip (icon + name + version) are all drawn by the front end — buttons have a standard 46×32 hit area, hover brightens, the close button turns red on hover, and the maximize icon switches to "restore" (driven by main-process state pushes); colors sync with theme switches
 - macOS: `hiddenInset` hides the native bar; traffic lights (close/min/zoom) are custom-drawn in the sidebar, and areas like the top search bar are marked `drag-region`
 
 ### App Icon
