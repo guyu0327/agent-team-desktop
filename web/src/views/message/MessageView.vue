@@ -5,7 +5,7 @@ import type { Conversation } from '@/types'
 import { useConversationStore } from '@/stores/conversation'
 import { useAgentStore } from '@/stores/agent'
 import { alertAction, confirmAction } from '@/composables/confirm'
-import { markRead } from '@/api/conversation'
+import { markRead, markUnread } from '@/api/conversation'
 import { exportConversation } from '@/utils/chatExport'
 import { channelConversation } from '@/utils/conversationName'
 import { t } from '@/i18n'
@@ -35,14 +35,16 @@ const maskDown = ref(false)
 const maskUp = ref(false)
 const renameDraft = ref('')
 
-/** 右键菜单与聊天页「⋯」项一致：置顶/已读/重命名/新会话 + 导出（紧邻删除正上方）+ 删除 */
+/** 右键菜单与聊天页「⋯」项一致：置顶/已读未读/重命名/新会话 + 导出（紧邻删除正上方）+ 删除 */
 const convCtxItems = computed(() => {
   const c = convCtx.value?.conv
   if (!c) return []
   const items: { key: string; label: string; danger?: boolean }[] = [
     { key: 'pin', label: c.pinned ? t('chat.unpin') : t('chat.pin') },
   ]
+  // 已读/未读互斥二选一：未读数 >0 给「标记已读」，已读给「标记未读」（回拨 lastReadAt，打开会话即清）
   if (c.unreadCount > 0) items.push({ key: 'read', label: t('message.markRead') })
+  else items.push({ key: 'unread', label: t('message.markUnread') })
   if (c.type === 'group') items.push({ key: 'rename', label: t('message.rename') })
   // 通道会话（微信/QQ）不提供"开始新会话"：归档+按智能体新开会话会脱离外部绑定，重置走聊天页菜单
   else if (c.channel !== 'wechat' && c.channel !== 'qq') items.push({ key: 'newChat', label: t('message.newChat') })
@@ -68,6 +70,15 @@ async function onConvCtxSelect(key: string) {
       await conversationStore.loadConversations()
     } catch {
       /* 刷新已读状态失败可忽略 */
+    }
+    return
+  }
+  if (key === 'unread') {
+    try {
+      await markUnread(c.id)
+      await conversationStore.loadConversations()
+    } catch {
+      /* 标记未读失败可忽略 */
     }
     return
   }
@@ -121,10 +132,11 @@ async function saveRename() {
   }
 }
 
-function displayOf(c: Conversation): { name: string; avatar: string } {
+function displayOf(c: Conversation): { name: string; avatar: string; colorKey?: string } {
   const channel = channelConversation(c)
   if (channel) return channel
-  if (c.type === 'group') return { name: c.name, avatar: '👥' }
+  // 群聊底色键 = 会话 id：群名改名后 👥 底色不漂移；单聊显示名就是智能体名，天然稳定
+  if (c.type === 'group') return { name: c.name, avatar: '👥', colorKey: c.id }
   const agent = c.agentId ? agentStore.getById(c.agentId) : undefined
   return { name: agent?.name ?? t('message.deletedAgent'), avatar: agent?.avatar ?? '' }
 }
@@ -176,6 +188,7 @@ const activeId = computed(() => (route.name === 'Chat' ? (route.params.id as str
             :conversation="c"
             :name="displayOf(c).name"
             :avatar="displayOf(c).avatar"
+            :color-key="displayOf(c).colorKey"
             :group-members="groupMembersOf(c)"
             :active="c.id === activeId"
             :typing="conversationStore.isTyping(c.id)"
@@ -183,7 +196,15 @@ const activeId = computed(() => (route.name === 'Chat' ? (route.params.id as str
             :badge="c.forkLabel ? t('conv.forkTagLabel', { n: c.forkLabel }) : c.type === 'group' && c.chatMode === 'free' ? t('conv.freeTag') : undefined"
           />
         </router-link>
-        <div v-if="filteredConversations.length === 0" class="empty">{{ t('message.empty') }}</div>
+        <div v-if="filteredConversations.length === 0" class="empty">
+          <template v-if="keyword.trim()">{{ t('message.empty') }}</template>
+          <template v-else>
+            <p>{{ t('message.emptyTitle') }}</p>
+            <p class="hint">
+              <router-link to="/contact" class="empty-link">{{ t('message.emptyGoContacts') }}</router-link>{{ t('message.emptyHintAfter') }}
+            </p>
+          </template>
+        </div>
         <ContextMenu
           v-if="convCtx"
           :x="convCtx.x"
@@ -287,11 +308,30 @@ const activeId = computed(() => (route.name === 'Chat' ? (route.params.id as str
     display: block;
   }
 
+  // 与任务页空态同构：标题 12px 常规灰，提示行 11px 再压 0.7 透明度，层级靠提示更小更淡
   .empty {
-    padding: $spacing-xxl;
+    padding: $spacing-xxl $spacing-lg;
     text-align: center;
     color: $text-tertiary;
     font-size: $font-size-sm;
+
+    p {
+      margin: 0;
+    }
+
+    .hint {
+      margin-top: $spacing-sm;
+      font-size: $font-size-xs;
+      opacity: 0.7;
+    }
+
+    .empty-link {
+      color: $primary-color;
+
+      &:hover {
+        text-decoration: underline;
+      }
+    }
   }
 }
 

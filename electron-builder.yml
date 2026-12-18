@@ -5,6 +5,7 @@ directories:
 # 只打包壳代码；resources/ 下的 jar、JRE、前端产物经 extraResources 放到安装目录
 files:
   - main.js
+  - update-service.js
   - preload.js
   - boot.html
   - package.json

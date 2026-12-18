@@ -23,7 +23,9 @@ import {
   resetMessages,
   sendMessageStream,
   setConversationHost,
+  setConversationWorkspace,
   setConversationMode,
+  setConversationModel,
   setPlanConfirm,
   subscribeConversationEvents,
 } from '@/api/conversation'
@@ -48,10 +50,14 @@ export const useConversationStore = defineStore('conversation', () => {
   /** 定时任务会话（category=task 的线程/群），只在任务页使用 */
   const taskConversations = ref<Conversation[]>([])
   const messagesMap = ref<Record<string, Message[]>>({})
+  /** 会话 -> 是否还有更早未加载的消息（首屏只取最近 50 条，「显示更早的对话」按钮据此显隐） */
+  const hasOlderMap = ref<Record<string, boolean>>({})
   const activeId = ref<string | null>(null)
   /** 任务会话内按任务筛选消息（taskId，null=全部） */
   const taskFilter = ref<string | null>(null)
   const typingByConv = ref<Record<string, boolean>>({})
+  /** 定时任务执行中（reply_start 带任务轮标记才置位）：与「会话在回复」区分——任务会话里手动聊天不算任务执行 */
+  const taskRunningByConv = ref<Record<string, boolean>>({})
   /** 会话 -> 正在协调的编排者（agentId + 横幅模式：task=单聊执行任务 / team=团队协作） */
   const orchestratingByConv = ref<Record<string, { agentId: string; mode: 'task' | 'team' }>>({})
   /** 会话 -> 是否正在自由讨论接龙 */
@@ -126,6 +132,8 @@ export const useConversationStore = defineStore('conversation', () => {
   )
 
   const totalUnread = computed(() => conversations.value.reduce((sum, c) => sum + c.unreadCount, 0))
+  /** 任务会话未读结果总和（侧边栏定时任务图标角标）：任务跑完落库即计入，打开对应任务会话即清 */
+  const totalTaskUnread = computed(() => taskConversations.value.reduce((sum, c) => sum + c.unreadCount, 0))
 
   const currentMessages = computed(() =>
     activeId.value ? (messagesMap.value[activeId.value] ?? []) : [],
@@ -133,6 +141,11 @@ export const useConversationStore = defineStore('conversation', () => {
 
   function isTyping(conversationId: string): boolean {
     return !!typingByConv.value[conversationId]
+  }
+
+  /** 定时任务正在执行（任务触发的回合进行中）：任务页「进行中」状态据此区分于「已启动」 */
+  function isTaskRunning(conversationId: string): boolean {
+    return !!taskRunningByConv.value[conversationId]
   }
 
   /** 正在生成图片的智能体名，无则为空串 */
@@ -279,7 +292,11 @@ export const useConversationStore = defineStore('conversation', () => {
 
   /** 任务页左侧列表：定时任务会话（服务端按最近消息倒序返回） */
   async function loadTaskConversations() {
-    taskConversations.value = await listTaskConversations()
+    const next = await listTaskConversations()
+    // 常驻轮询也会拉这里：内容没变不替换引用，避免任务页 watch 空转重拉任务组
+    if (JSON.stringify(next) !== JSON.stringify(taskConversations.value)) {
+      taskConversations.value = next
+    }
   }
 
   async function setActive(id: string) {
@@ -307,11 +324,32 @@ export const useConversationStore = defineStore('conversation', () => {
       const local = existing.find((e) => e.id === m.id)
       return local && local.content.length > m.content.length ? local : m
     })
+    hasOlderMap.value[id] = page.hasMore
     const conv = findConv(id)
     if (conv && conv.unreadCount > 0) {
       conv.unreadCount = 0
       markRead(id).catch(() => {})
     }
+  }
+
+  function hasOlder(id: string): boolean {
+    return hasOlderMap.value[id] !== false
+  }
+
+  /** 向前翻页加载更早的消息（before 游标 = 当前最旧一条的时间戳），去重后前插；返回是否还有更早的 */
+  async function loadOlder(id: string): Promise<boolean> {
+    const filter = taskFilter.value ?? undefined
+    const existing = messagesMap.value[id] ?? []
+    if (!existing.length) return false
+    const page = await listMessages(id, existing[0].timestamp, 50, filter)
+    // 响应回来若会话/筛选已变，丢弃本次结果（与 openMessages 同防竞态口径）
+    if (activeId.value !== id) return false
+    if ((taskFilter.value ?? undefined) !== filter) return false
+    const known = new Set((messagesMap.value[id] ?? []).map((e) => e.id))
+    const older = page.list.filter((m) => !known.has(m.id))
+    if (older.length) messagesMap.value[id] = [...older, ...(messagesMap.value[id] ?? [])]
+    hasOlderMap.value[id] = page.hasMore
+    return page.hasMore
   }
 
   function pruneMessages() {
@@ -322,6 +360,9 @@ export const useConversationStore = defineStore('conversation', () => {
     )
     for (const key of Object.keys(messagesMap.value)) {
       if (!ids.has(key)) delete messagesMap.value[key]
+    }
+    for (const key of Object.keys(hasOlderMap.value)) {
+      if (!ids.has(key)) delete hasOlderMap.value[key]
     }
   }
 
@@ -391,6 +432,7 @@ export const useConversationStore = defineStore('conversation', () => {
       onReplyStart: (e) => {
         const cid = cidOf(e)
         typingByConv.value[cid] = true
+        if (e.taskId) taskRunningByConv.value[cid] = true
         typingCids.add(cid)
         // 占位气泡出现，思考窗口结束，气泡内打字点接管
         delete pendingReplyByConv.value[cid]
@@ -561,6 +603,7 @@ export const useConversationStore = defineStore('conversation', () => {
         // 实际仍在进行，重连后由重放恢复，若已结束则保持清零（下一次 done/刷新兜底）
         for (const cid of typingCids) {
           typingByConv.value[cid] = false
+          delete taskRunningByConv.value[cid]
           delete pendingReplyByConv.value[cid]
           delete thinkingByConv.value[cid]
           delete activeMsgIdByConv.value[cid]
@@ -577,6 +620,7 @@ export const useConversationStore = defineStore('conversation', () => {
     async function finish() {
       for (const cid of typingCids) {
         typingByConv.value[cid] = false
+        delete taskRunningByConv.value[cid]
         delete pendingReplyByConv.value[cid]
         delete thinkingByConv.value[cid]
         delete activeMsgIdByConv.value[cid]
@@ -714,6 +758,7 @@ export const useConversationStore = defineStore('conversation', () => {
       delete orchestratingByConv.value[conversationId]
       delete discussingByConv.value[conversationId]
       typingByConv.value[conversationId] = false
+      delete taskRunningByConv.value[conversationId]
       delete pendingReplyByConv.value[conversationId]
       delete thinkingByConv.value[conversationId]
       delete activeMsgIdByConv.value[conversationId]
@@ -747,9 +792,38 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
+  /** 会话级模型切换（单聊）：先落本地再请求，失败回滚重抛 */
+  async function switchModel(conversationId: string, modelName: string) {
+    const conv = findConv(conversationId)
+    if (!conv) return
+    const prev = conv.modelName ?? null
+    conv.modelName = modelName || null
+    try {
+      await setConversationModel(conversationId, { modelName })
+    } catch (e) {
+      conv.modelName = prev
+      throw e
+    }
+  }
+
+  /** 会话级推理强度切换（单聊）：空串=清除跟随预设；乐观更新失败回滚 */
+  async function switchEffort(conversationId: string, effort: string) {
+    const conv = findConv(conversationId)
+    if (!conv) return
+    const prev = conv.reasoningEffort ?? null
+    conv.reasoningEffort = effort || null
+    try {
+      await setConversationModel(conversationId, { reasoningEffort: effort })
+    } catch (e) {
+      conv.reasoningEffort = prev
+      throw e
+    }
+  }
+
   async function resetConversation(conversationId: string) {
     await resetMessages(conversationId)
     messagesMap.value[conversationId] = []
+    hasOlderMap.value[conversationId] = false
     delete opRequestsByConv.value[conversationId]
     const conv = findConv(conversationId)
     if (conv) {
@@ -763,6 +837,7 @@ export const useConversationStore = defineStore('conversation', () => {
     await deleteConversation(conversationId)
     conversations.value = conversations.value.filter((c) => c.id !== conversationId)
     delete messagesMap.value[conversationId]
+    delete hasOlderMap.value[conversationId]
     delete opRequestsByConv.value[conversationId]
     if (activeId.value === conversationId) activeId.value = null
   }
@@ -788,6 +863,12 @@ export const useConversationStore = defineStore('conversation', () => {
     if (conv) conv.hostAgentId = agentId.trim() ? agentId : null
   }
 
+  /** 设置/清除群聊工作区：后端可能联动改了群名（未手动改名时跟随目录名），以返回的会话为准同步 */
+  async function setGroupWorkspace(conversationId: string, workspace: string | null) {
+    const conv = await setConversationWorkspace(conversationId, workspace)
+    replaceConv(conv)
+  }
+
   async function addGroupMembers(conversationId: string, agentIds: string[]) {
     const conv = await addMembers(conversationId, agentIds)
     replaceConv(conv)
@@ -798,6 +879,7 @@ export const useConversationStore = defineStore('conversation', () => {
     if (res.deleted) {
       conversations.value = conversations.value.filter((c) => c.id !== conversationId)
       delete messagesMap.value[conversationId]
+    delete hasOlderMap.value[conversationId]
       if (activeId.value === conversationId) activeId.value = null
     } else {
       await loadConversations()
@@ -815,8 +897,9 @@ export const useConversationStore = defineStore('conversation', () => {
     memberIds: string[],
     chatMode: 'passive' | 'free' = 'passive',
     hostAgentId?: string | null,
+    workspace?: string | null,
   ): Promise<Conversation> {
-    const conv = await apiCreateGroup(name.trim() || t('message.unnamed'), memberIds, chatMode, hostAgentId)
+    const conv = await apiCreateGroup(name.trim() || t('message.unnamed'), memberIds, chatMode, hostAgentId, workspace)
     conversations.value.push(conv)
     return conv
   }
@@ -832,6 +915,7 @@ export const useConversationStore = defineStore('conversation', () => {
     await apiArchive(conversationId)
     conversations.value = conversations.value.filter((c) => c.id !== conversationId)
     delete messagesMap.value[conversationId]
+    delete hasOlderMap.value[conversationId]
     delete opRequestsByConv.value[conversationId]
     if (activeId.value === conversationId) activeId.value = null
   }
@@ -848,9 +932,13 @@ export const useConversationStore = defineStore('conversation', () => {
     totalUnread,
     currentMessages,
     activeId,
+    hasOlder,
+    loadOlder,
     findConv,
     typingByConv,
     isTyping,
+    isTaskRunning,
+    totalTaskUnread,
     roundStatsByConv,
     planRequestsByConv,
     pendingPlans,
@@ -898,12 +986,15 @@ export const useConversationStore = defineStore('conversation', () => {
     createGroup,
     handleAgentRemoved,
     togglePinned,
+    switchModel,
+    switchEffort,
     resetConversation,
     removeConversation,
     archiveConversation,
     renameGroup,
     setChatMode,
     setGroupHost,
+  setGroupWorkspace,
     addGroupMembers,
     removeGroupMember,
   }

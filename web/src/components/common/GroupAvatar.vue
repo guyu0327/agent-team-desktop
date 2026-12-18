@@ -10,6 +10,8 @@ const props = withDefaults(
     /** 成员不足 2 人时回退为单头像 */
     fallbackName?: string
     fallbackAvatar?: string
+    /** 回退单头像的底色哈希键（群聊传会话 id，群名改名不漂移） */
+    fallbackColorKey?: string
   }>(),
   { size: 36, fallbackName: '', fallbackAvatar: '' },
 )
@@ -37,7 +39,7 @@ const style = computed(() => ({
   <div v-if="shown.length >= 2" class="group-avatar" :style="style">
     <Avatar v-for="(m, i) in shown" :key="i" :name="m.name" :avatar="m.avatar" :size="cell" />
   </div>
-  <Avatar v-else :name="fallbackName" :avatar="fallbackAvatar" :size="box" />
+  <Avatar v-else :name="fallbackName" :avatar="fallbackAvatar" :color-key="fallbackColorKey" :size="box" />
 </template>
 
 <style scoped lang="scss">

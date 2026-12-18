@@ -192,7 +192,9 @@ function wrapCodeBlock(inner: string, lang: string): string {
 // Windows 绝对路径（盘符 + 至少一段）与 POSIX 绝对路径（至少两段）；段内不含空白，
 // 收尾的标点/引号/分隔符裁掉。代码块、既有链接内部不处理。命中后点击经
 // openLocalPath 用系统默认方式打开（与工具折叠条里的路径一致）。
-const WIN_PATH_RE = /[A-Za-z]:[\\/](?:[^\s\\\/:"'<>|*?]+[\\/])*[^\s\\\/:"'<>|*?]*/
+// 终段字符类额外排除反引号：`D:\a\x` 这种代码 span 包裹的路径，若把收尾反引号
+// 吞进匹配会拆散代码段、链接尾还挂上 `；排除后代码 span 原样保留（code 内本就不链）
+const WIN_PATH_RE = /[A-Za-z]:[\\/](?:[^\s\\\/:"'<>|*?`]+[\\/])*[^\s\\\/:"'<>|*?`]*/
 const POSIX_PATH_RE = /\/(?:[\w.\-]+\/)+[\w.\-]+/
 const PATH_COMBINED_RE = new RegExp(`${WIN_PATH_RE.source}|${POSIX_PATH_RE.source}`, 'g')
 /** 文本节点可能含路径的快速预筛，避免对每个文本节点都跑完整正则 */
@@ -209,6 +211,27 @@ function trimPathMatch(raw: string): string {
   return p.replace(PATH_TAIL_TRIM_RE, '')
 }
 
+/** 成对括号：开括号 → 对应闭括号（全角/ASCII） */
+const BRACKET_PAIRS: Record<string, string> = { '（': '）', '(': ')', '【': '】', '「': '」', '『': '』' }
+
+/**
+ * 路径被括号包裹时（（D:\a\b）下…），终段字符类不排中文/全角标点，匹配会吞进
+ * 闭括号后的正文。文本在命中点前紧邻开括号且命中内含对应闭括号时，在最后一个
+ * 闭括号处截断——括号已闭合即路径完整（截断后的中文是正文不是路径延续，
+ * 调用方据此跳过「尾部贴中文」拒判）；无开括号或闭括号贴尾（尾部裁剪已覆盖）不动。
+ */
+function cutWrappedBracket(match: string, text: string, start: number): { path: string; complete: boolean } {
+  const close = start > 0 ? BRACKET_PAIRS[text[start - 1]] : undefined
+  if (!close) {
+    return { path: match, complete: false }
+  }
+  const last = match.lastIndexOf(close)
+  if (last <= 0 || last === match.length - 1) {
+    return { path: match, complete: false }
+  }
+  return { path: match.slice(0, last), complete: true }
+}
+
 function replacePathsInTextNode(node: Text, doc: Document): void {
   const text = node.nodeValue ?? ''
   PATH_COMBINED_RE.lastIndex = 0
@@ -217,14 +240,37 @@ function replacePathsInTextNode(node: Text, doc: Document): void {
   let changed = false
   let m: RegExpExecArray | null
   while ((m = PATH_COMBINED_RE.exec(text))) {
-    const path = trimPathMatch(m[0])
+    // 绝对路径命中点之前不会紧贴 ASCII 字母/数字：日期 2026/12/11、比例 12/11 等斜杠序列
+    // 的命中都以斜杠起头且前邻数字，前邻是 \w 即视为普通文本跳过；中文/空白/标点/起止放行
+    if (m.index > 0 && /\w/.test(text[m.index - 1])) {
+      continue
+    }
+    // 括号包裹的路径先按闭括号截断（见 cutWrappedBracket）——截断即完整，不走贴中文拒判
+    const cut = cutWrappedBracket(m[0], text, m.index)
+    if (!cut.complete) {
+      // POSIX 段类不含中文，中文目录路径会在 CJK 处截断成错误片段（./files/AI新闻/… → /files/AI、
+      // /home/user/报告 → /home/user）：命中尾部紧贴中文或「分隔符+中文」即视为截断误报整段跳过，
+      // 宁可不出链接也不给点开报错的假路径
+      const rest = text.slice(m.index + m[0].length)
+      if (/^[一-鿿]/.test(rest) || /^[\\/][一-鿿]/.test(rest)) {
+        continue
+      }
+    }
+    const path = trimPathMatch(cut.path)
     // 至少要有 内层分隔符 才算路径（盘符根目录/单段无意义）
     if (!path || !/[\\/]/.test(path.replace(/^[A-Za-z]:[\\/]/, ''))) {
       continue
     }
     changed = true
-    if (m.index > last) {
-      frag.appendChild(doc.createTextNode(text.slice(last, m.index)))
+    // 命中里未被链接吃掉的部分原样还给正文：括号截断的「）下…」与引号包裹的
+    // 引号、尾部裁剪的标点都不能丢（命中按整段消费，只把 span 用到的子串变成链接）
+    const inMatch = m[0].indexOf(path)
+    let prefix = text.slice(last, m.index)
+    if (inMatch > 0) {
+      prefix += m[0].slice(0, inMatch)
+    }
+    if (prefix) {
+      frag.appendChild(doc.createTextNode(prefix))
     }
     const span = doc.createElement('span')
     span.className = 'file-link'
@@ -232,6 +278,10 @@ function replacePathsInTextNode(node: Text, doc: Document): void {
     span.textContent = path
     span.setAttribute('title', `${path}（${t('chat.toolOpenHint')}）`)
     frag.appendChild(span)
+    const suffix = m[0].slice(inMatch + path.length)
+    if (suffix) {
+      frag.appendChild(doc.createTextNode(suffix))
+    }
     last = m.index + m[0].length
   }
   if (!changed) {
@@ -241,6 +291,53 @@ function replacePathsInTextNode(node: Text, doc: Document): void {
     frag.appendChild(doc.createTextNode(text.slice(last)))
   }
   node.parentNode?.replaceChild(frag, node)
+}
+
+/** 占位符（私有区字符，正常文本不会出现）：包裹渲染前的原始路径 */
+const PATH_PLACEHOLDER_RE = /\uE000(\d+)\uE001/g
+
+function escapeHtmlText(value: string): string {
+  return value.replace(/[&<>"]/g, (ch) =>
+    ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : '&quot;')
+}
+
+/**
+ * markdown-it 的反斜杠转义只认标点：路径里的 \. 等会被吃掉
+ * （D:\ws\.agents\skills 渲染成 D:\ws.agents\skills，路径链接随之指错）。
+ * 渲染前把原始路径整体摘成占位符，渲染后原样还原——路径文本不再被任何
+ * markdown 规则改写（\. 转义、_file_ 强调、[段名] 引用等一并免疫）。
+ * 还原后的正文再走 linkifyFilePaths，与截断/拒判逻辑共用同一套匹配口径。
+ */
+function protectRawPaths(text: string): { text: string; paths: string[] } {
+  if (!PATH_QUICK_RE.test(text)) {
+    return { text, paths: [] }
+  }
+  const paths: string[] = []
+  const out = text.replace(PATH_COMBINED_RE, (match, ...args) => {
+    const offset = args[args.length - 2] as number
+    // 与 replacePathsInTextNode 同口径：前邻 \w（日期/比例斜杠序列）不占位
+    if (offset > 0 && /\w/.test(text[offset - 1])) {
+      return match
+    }
+    // \u6574\u6BB5\u547D\u4E2D\u539F\u6837\u5360\u4F4D\uFF08\u542B\u4F1A\u88AB\u5C3E\u90E8\u88C1\u526A\u7684\u62EC\u53F7/\u6807\u70B9\uFF09\u2014\u2014\u8FD8\u539F\u5FC5\u987B\u9010\u5B57\u8282\u590D\u539F\uFF0C
+    // \u88C1\u526A\u4E0E\u62EC\u53F7\u622A\u65AD\u4EA4\u7ED9\u8FD8\u539F\u540E\u7684 linkifyFilePaths \u7EDF\u4E00\u5904\u7406\uFF0C\u907F\u514D\u5360\u4F4D\u541E\u6389\u6B63\u6587\u6807\u70B9
+    if (!/[\\/]/.test(match.replace(/^[A-Za-z]:[\\/]/, ''))) {
+      return match
+    }
+    paths.push(match)
+    return `\uE000${paths.length - 1}\uE001`
+  })
+  return { text: out, paths }
+}
+
+function restoreRawPaths(html: string, paths: string[]): string {
+  if (!paths.length) {
+    return html
+  }
+  return html.replace(PATH_PLACEHOLDER_RE, (_, idx: string) => {
+    const path = paths[Number(idx)]
+    return path ? escapeHtmlText(path) : ''
+  })
 }
 
 /** 渲染结果整体过一遍 DOM：文本节点里的本地路径转可点链接（流式重渲染整段重算，量级可承受） */
@@ -316,5 +413,6 @@ function markCopyState(btn: HTMLElement, cls: string, tip: string) {
 }
 
 export function renderMarkdown(text: string): string {
-  return linkifyFilePaths(md.render(text))
+  const { text: protectedText, paths } = protectRawPaths(text)
+  return linkifyFilePaths(restoreRawPaths(md.render(protectedText), paths))
 }

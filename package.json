@@ -1,6 +1,6 @@
 {
   "name": "agent-team-desktop",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "智群 AgentTeam 桌面客户端",
   "main": "main.js",
   "scripts": {
@@ -8,6 +8,7 @@
     "dev": "electron . --dev",
     "dev:web": "npm --prefix web run dev",
     "build:web": "npm --prefix web run build",
+    "build:manual": "node scripts/build-manual.mjs",
     "dist:dir": "electron-builder --win --dir",
     "dist": "electron-builder --win",
     "dist:mac:dir": "electron-builder --mac --dir",
@@ -19,5 +20,8 @@
   "devDependencies": {
     "electron": "^44.3.0",
     "electron-builder": "^26.15.3"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

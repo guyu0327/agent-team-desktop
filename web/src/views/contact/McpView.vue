@@ -22,13 +22,16 @@ onMounted(() => {
 const filteredServers = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
   if (!q) return mcpStore.servers
+  // command/url 可为 null（远程服务器没有本地命令），搜索时须兜底防渲染崩溃
   return mcpStore.servers.filter(
     (s) =>
       s.name.toLowerCase().includes(q) ||
-      s.command.toLowerCase().includes(q) ||
-      s.url.toLowerCase().includes(q),
+      (s.command ?? '').toLowerCase().includes(q) ||
+      (s.url ?? '').toLowerCase().includes(q),
   )
 })
+
+const searching = computed(() => searchQuery.value.trim().length > 0)
 
 const activeId = computed(() =>
   route.name === 'McpDetail' || route.name === 'McpEdit' ? (route.params.id as string) : null,
@@ -143,7 +146,14 @@ async function onCtxSelect(key: string) {
           </div>
         </router-link>
 
-        <div v-if="filteredServers.length === 0" class="empty">{{ t('mcp.empty') }}</div>
+        <!-- 空态与搜索无结果分开：搜索不到只说没匹配，真空态才给接入引导 -->
+        <div v-if="filteredServers.length === 0" class="empty">
+          <template v-if="searching">{{ t('mcp.emptySearch') }}</template>
+          <template v-else>
+            <p>{{ t('mcp.empty') }}</p>
+            <p class="hint">{{ t('mcp.emptyHint') }}</p>
+          </template>
+        </div>
         <ContextMenu
           v-if="ctx"
           :x="ctx.x"
@@ -345,10 +355,20 @@ async function onCtxSelect(key: string) {
 }
 
 .empty {
-  padding: $spacing-xxl;
+  padding: $spacing-xxl $spacing-lg;
   text-align: center;
   color: $text-tertiary;
   font-size: $font-size-sm;
+
+  p {
+    margin: 0;
+  }
+
+  .hint {
+    margin-top: $spacing-sm;
+    font-size: $font-size-xs;
+    opacity: 0.7;
+  }
 }
 
 .content-area {

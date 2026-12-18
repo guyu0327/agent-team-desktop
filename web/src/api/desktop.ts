@@ -1,5 +1,19 @@
 import { t } from '@/i18n'
 
+/** 应用更新状态机（主进程推送，全局更新弹窗与设置页「关于」红标签共用）：idle→checking→latest/available→downloading→downloaded；任一步失败进 error */
+export interface UpdateState {
+  phase: 'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'downloaded' | 'error'
+  currentVersion?: string
+  latestVersion?: string
+  /** 更新内容（releaseNotes，markdown 文本；可能含多版本段） */
+  notes?: string
+  percent?: number
+  speed?: number
+  transferred?: number
+  total?: number
+  error?: string
+}
+
 /** Electron 桌面壳通过 preload 注入的原生能力（window.agentTeam） */
 export interface DesktopBridge {
   apiBase: string
@@ -31,11 +45,21 @@ export interface DesktopBridge {
   setLoginItem?: (open: boolean) => Promise<boolean>
   /** 系统设置：切换主题外观（同步原生标题栏配色并持久化），返回实际生效主题 */
   setTheme?: (theme: 'system' | 'dark' | 'light') => Promise<'system' | 'dark' | 'light'>
+  /** 应用更新：检查新版 → 全局弹窗里 前往下载页手动装 或 立即更新应用内下载（完成后询问退出安装）；浏览器模式无此组方法 */
+  checkForUpdate?: () => Promise<{ ok: boolean; error?: string }>
+  openUpdatePage?: () => Promise<{ ok: boolean }>
+  downloadUpdate?: () => Promise<{ ok: boolean; error?: string }>
+  installUpdate?: () => Promise<{ ok: boolean; error?: string }>
+  getUpdateState?: () => Promise<UpdateState>
+  /** 订阅主进程状态推送，返回解绑函数 */
+  onUpdateEvent?: (cb: (s: UpdateState) => void) => () => void
   /** 拖拽文件转本机绝对路径（同步），仅桌面模式可用 */
   pathForFile?: (file: File) => string
-  /** 自绘红绿灯（macOS）：窗口最小化 / 缩放 */
+  /** 自绘窗口控制（macOS 红绿灯 / Windows 标题条三钮）：窗口最小化 / 最大化-还原切换 */
   windowMinimize: () => void
   windowToggleMaximize: () => void
+  /** 最大化状态变化推送（Windows 三钮切最大化/还原图标），返回解绑函数；浏览器模式无此方法 */
+  onMaximizedChange?: (cb: (v: boolean) => void) => () => void
   /** 关闭确认：界面就绪上报后，点关闭由前端弹应用内确认框 */
   closeUiReady: () => void
   onCloseRequest: (cb: () => void) => void

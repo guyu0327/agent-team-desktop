@@ -10,6 +10,7 @@ import SettingsModal from '@/views/profile/SettingsModal.vue'
 import WechatPopover from '@/views/profile/WechatPopover.vue'
 import QqPopover from '@/views/profile/QqPopover.vue'
 import { showSettings } from '@/composables/settingsModal'
+import { hasUpdatePending } from '@/composables/updates'
 import { requestClose } from '@/composables/closeConfirm'
 import { isTourDone, startTour } from '@/composables/tutorial'
 import { desktop } from '@/api/desktop'
@@ -42,6 +43,8 @@ async function refreshWechat() {
   // 微信/QQ/任务触发的回合没有本地发送方，列表不会随回合结束刷新；
   // 常驻轮询让外部通道新消息（含新绑定会话）及时出现在消息列表并亮未读
   conversationStore.loadConversations().catch(() => {})
+  // 任务会话不在消息列表（category=task）：轮询同样拉一份，任务跑完的未读结果点亮定时任务角标
+  conversationStore.loadTaskConversations().catch(() => {})
 }
 
 onMounted(() => {
@@ -49,6 +52,10 @@ onMounted(() => {
   wechatTimer = setInterval(refreshWechat, 15000)
   // 首次使用自动弹新手引导：稍等首帧布局稳定再聚光
   if (!isTourDone()) setTimeout(() => startTour(), 600)
+  // Windows 自绘三钮：订阅最大化状态推送，据此切换最大化/还原图标（启动恒为非最大化）
+  if (isWindows && desktop?.onMaximizedChange) {
+    unbindMaximized = desktop.onMaximizedChange((v) => (isMaximized.value = v))
+  }
 })
 
 onUnmounted(() => {
@@ -56,11 +63,18 @@ onUnmounted(() => {
     clearInterval(wechatTimer)
     wechatTimer = null
   }
+  if (unbindMaximized) {
+    unbindMaximized()
+    unbindMaximized = null
+  }
 })
 // macOS 桌面壳：标题栏已隐藏，原生红绿灯悬浮在侧边栏左上角，侧边栏顶部需让出一条拖拽区
 const isMacDesktop = desktop?.platform === 'darwin'
-// Windows 下原生标题栏被隐藏（main.js titleBarStyle: 'hidden'），由这里自绘弱化标题条
+// Windows 下原生标题栏被隐藏（main.js titleBarStyle: 'hidden'），由这里自绘弱化标题条与窗口控制三钮
 const isWindows = navigator.userAgent.includes('Windows')
+// Windows 三钮的最大化/还原图标切换：跟随主进程 maximize/unmaximize 推送
+const isMaximized = ref(false)
+let unbindMaximized: (() => void) | null = null
 </script>
 
 <template>
@@ -68,6 +82,26 @@ const isWindows = navigator.userAgent.includes('Windows')
     <div v-if="isWindows" class="titlebar">
       <img class="titlebar-icon" :src="appIcon" alt="智群 AgentTeam" />
       <span class="titlebar-text">{{ APP_NAME }} v{{ APP_VERSION }}</span>
+      <!-- Windows 自绘窗口控制三钮：替代原生 titleBarOverlay，跟随主题且截屏可见 -->
+      <div class="titlebar-controls">
+        <button class="tb-btn" :title="t('common.minimize')" @click="desktop?.windowMinimize()">
+          <svg viewBox="0 0 10 10"><path d="M0.5 5h9" /></svg>
+        </button>
+        <button
+          class="tb-btn"
+          :title="isMaximized ? t('common.restore') : t('common.maximize')"
+          @click="desktop?.windowToggleMaximize()"
+        >
+          <svg v-if="!isMaximized" viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" /></svg>
+          <svg v-else viewBox="0 0 10 10">
+            <path d="M3.5 3V0.5h6v7H8" />
+            <rect x="0.5" y="3.5" width="6" height="6" />
+          </svg>
+        </button>
+        <button class="tb-btn close" :title="t('common.close')" @click="requestClose()">
+          <svg viewBox="0 0 10 10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" /></svg>
+        </button>
+      </div>
     </div>
 
     <aside class="sidebar">
@@ -103,6 +137,9 @@ const isWindows = navigator.userAgent.includes('Windows')
             <circle cx="12" cy="12" r="9" />
             <path d="M12 7v5l3.5 2" />
           </svg>
+          <span v-if="conversationStore.totalTaskUnread > 0" class="nav-badge">
+            {{ conversationStore.totalTaskUnread > 99 ? '99+' : conversationStore.totalTaskUnread }}
+          </span>
         </router-link>
         <router-link to="/contact" class="nav-item" active-class="active" :title="t('nav.contacts')" data-tour="nav-contact">
           <svg viewBox="0 0 24 24" fill="currentColor">
@@ -164,6 +201,7 @@ const isWindows = navigator.userAgent.includes('Windows')
               d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
             />
           </svg>
+          <span v-if="hasUpdatePending" class="update-dot" />
         </button>
       </div>
     </aside>
@@ -192,7 +230,7 @@ const isWindows = navigator.userAgent.includes('Windows')
   }
 }
 
-// 自绘标题条：整条可拖拽移动窗口，双击最大化；右侧系统绘制的窗口控制按钮（titleBarOverlay）浮在其上
+// 自绘标题条：整条可拖拽移动窗口，双击最大化；右端为自绘窗口控制三钮（替代原生 titleBarOverlay）
 .titlebar {
   position: fixed;
   top: 0;
@@ -216,6 +254,45 @@ const isWindows = navigator.userAgent.includes('Windows')
     font-size: $font-size-sm;
     color: var(--c-titlebar-text);
     user-select: none;
+  }
+
+  // 窗口控制三钮：46×32 标准 Windows 命中区，悬停微亮，关闭钮悬停 Windows 红
+  .titlebar-controls {
+    margin-left: auto;
+    display: flex;
+    align-self: stretch;
+    -webkit-app-region: no-drag;
+
+    .tb-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 46px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      color: var(--c-titlebar-glyph);
+      cursor: default;
+
+      svg {
+        width: 11px;
+        height: 11px;
+        overflow: visible;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.2;
+      }
+
+      &:hover {
+        background: var(--c-titlebar-btn-hover);
+        color: var(--c-text-primary);
+      }
+    }
+
+    .close:hover {
+      background: #e81123;
+      color: #fff;
+    }
   }
 }
 
@@ -326,6 +403,17 @@ const isWindows = navigator.userAgent.includes('Windows')
     &.on {
       background: #34d399;
     }
+  }
+
+  // 更新提醒红点：有待处理的新版本时亮在设置入口右上角
+  .update-dot {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #fa5151;
   }
 }
 

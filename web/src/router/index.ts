@@ -162,6 +162,11 @@ const router = createRouter({
               component: () => import('@/views/contact/ModelsPlaceholder.vue'),
             },
             {
+              path: 'catalog',
+              name: 'ModelCatalog',
+              component: () => import('@/views/contact/ModelCatalogView.vue'),
+            },
+            {
               path: 'add',
               name: 'PresetAdd',
               component: () => import('@/views/contact/PresetForm.vue'),

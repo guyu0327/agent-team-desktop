@@ -77,19 +77,28 @@ onMounted(() => void historyStore.loadArchived())
 // agentId 过滤由前端做（与搜索一致）；每次进入入口时重拉，保证刚归档的会话立即可见
 watch(agentFilter, (id) => void historyStore.loadArchived(id || undefined))
 
-function displayOf(c: Conversation): { name: string; avatar: string } {
+function displayOf(c: Conversation): { name: string; avatar: string; colorKey?: string } {
   // 通道归档（微信/QQ）固定以机器人名义展示（切过智能体后 agentId 已不代表最初处理者）
   const channel = channelConversation(c)
   if (channel) return channel
-  if (c.type === 'group') return { name: c.name, avatar: '👥' }
+  // 群聊底色键 = 会话 id：群名被改名/AI 重命名后 👥 底色不漂移
+  if (c.type === 'group') return { name: c.name, avatar: '👥', colorKey: c.id }
+  const agent = c.agentId ? agentStore.getById(c.agentId) : undefined
   // 任务归档以任务名为主标题，头像沿用所属智能体
   if (c.category === 'task') {
-    const agent = c.agentId ? agentStore.getById(c.agentId) : undefined
-    return { name: c.name || t('history.taskTag'), avatar: agent?.avatar ?? '' }
+    return {
+      name: c.name || t('history.taskTag'),
+      avatar: agent?.avatar ?? '',
+      colorKey: agent?.name ?? c.agentId ?? undefined,
+    }
   }
-  const agent = c.agentId ? agentStore.getById(c.agentId) : undefined
-  // 单聊优先显示 AI 会话标题（归档后自动命名），无标题回退智能体名
-  return { name: c.name || agent?.name || t('common.deletedAgent'), avatar: agent?.avatar ?? '' }
+  // 单聊优先显示 AI 会话标题（归档后自动命名），无标题回退智能体名；
+  // 底色键固定为智能体身份（与消息页侧栏同键同色），标题变化不影响底色
+  return {
+    name: c.name || agent?.name || t('common.deletedAgent'),
+    avatar: agent?.avatar ?? '',
+    colorKey: agent?.name ?? c.agentId ?? undefined,
+  }
 }
 
 // 群聊头像成员单元：按 memberIds 解析各成员头像，供 GroupAvatar 九宫格拼接；不足 2 人由其回退单头像
@@ -261,6 +270,7 @@ async function onCtxSelect(key: string) {
                 :conversation="c"
                 :name="displayOf(c).name"
                 :avatar="displayOf(c).avatar"
+                :color-key="displayOf(c).colorKey"
                 :group-members="groupMembersOf(c)"
                 :badge="c.forkLabel ? t('conv.forkTagLabel', { n: c.forkLabel }) : c.category === 'task' ? t('history.taskTag') : c.type === 'group' && c.chatMode === 'free' ? t('conv.freeTag') : undefined"
                 :active="c.id === activeId"
@@ -268,8 +278,13 @@ async function onCtxSelect(key: string) {
             </router-link>
           </template>
         </template>
+        <!-- 空态与搜索无结果分开：搜索不到只说没匹配，真空态才说明数据从哪来 -->
         <div v-if="groups.length === 0" class="empty">
-          {{ keyword ? t('history.emptySearch') : t('history.empty') }}
+          <template v-if="keyword.trim()">{{ t('history.emptySearch') }}</template>
+          <template v-else>
+            <p>{{ t('history.empty') }}</p>
+            <p class="hint">{{ t('history.emptyHint') }}</p>
+          </template>
         </div>
         <ContextMenu
           v-if="ctx"
@@ -418,9 +433,19 @@ async function onCtxSelect(key: string) {
 }
 
 .empty {
-  padding: $spacing-xl $spacing-md;
+  padding: $spacing-xxl $spacing-lg;
   font-size: $font-size-sm;
   color: $text-tertiary;
   text-align: center;
+
+  p {
+    margin: 0;
+  }
+
+  .hint {
+    margin-top: $spacing-sm;
+    font-size: $font-size-xs;
+    opacity: 0.7;
+  }
 }
 </style>

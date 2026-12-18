@@ -57,7 +57,14 @@ watch(
 
 const summary = computed(() => skillStore.findById(props.id))
 
+/** 工作区技能（skillId 为 ws. 编码）：使用范围与全局技能同构——开关=全体成员，关闭后按选中成员生效 */
+const isWorkspace = computed(() => detail.value?.source === 'workspace')
+
 const isGlobal = computed(() => detail.value?.global ?? summary.value?.global ?? false)
+
+const detailName = computed(
+  () => detail.value?.name ?? summary.value?.name ?? props.id,
+)
 
 const rendered = computed(() => (detail.value ? renderMarkdown(detail.value.content) : ''))
 
@@ -85,8 +92,41 @@ async function toggleGlobal() {
   const next = !isGlobal.value
   scopeBusy.value = true
   try {
-    await skillStore.changeScope(props.id, next)
-    detail.value = { ...detail.value, global: next }
+    // 工作区技能：开关关闭即按选中成员生效（尚无人选中 = 无人可用），开启即全体成员
+    const agents = isWorkspace.value && !next ? wsScopeAgents.value : undefined
+    await skillStore.changeScope(props.id, next, agents)
+    detail.value = {
+      ...detail.value,
+      global: next,
+      ...(isWorkspace.value ? { scopeAgents: next ? [] : wsScopeAgents.value } : {}),
+    }
+  } catch (e) {
+    alertAction(e instanceof Error ? e.message : t('skills.scopeSaveFailed'))
+  } finally {
+    scopeBusy.value = false
+  }
+}
+
+/** 工作区技能的成员范围：候选成员与选中清单（detail.members/scopeAgents 仅工作区技能返回） */
+const wsMembers = computed(() => detail.value?.members ?? [])
+const wsScopeAgents = computed(() => detail.value?.scopeAgents ?? [])
+
+/** 开关关闭时：选中清单里的成员可用（有人选就算生效，没人选就算不生效） */
+function memberAllowed(agentId: string): boolean {
+  return wsScopeAgents.value.includes(agentId)
+}
+
+/** 勾选/取消某个成员 = 改 scope.json 选中的成员清单（开关需处于关闭态） */
+async function toggleWsMember(agentId: string) {
+  if (!detail.value || scopeBusy.value || isGlobal.value) return
+  const allow = new Set(wsScopeAgents.value)
+  if (allow.has(agentId)) allow.delete(agentId)
+  else allow.add(agentId)
+  const next = [...allow]
+  scopeBusy.value = true
+  try {
+    await skillStore.changeScope(props.id, false, next)
+    detail.value = { ...detail.value, global: false, scopeAgents: next }
   } catch (e) {
     alertAction(e instanceof Error ? e.message : t('skills.scopeSaveFailed'))
   } finally {
@@ -112,7 +152,7 @@ async function toggleAgent(agentId: string) {
 }
 
 async function remove() {
-  const name = summary.value?.name ?? props.id
+  const name = detailName.value
   const ok = await confirmAction({
     title: t('common.delete'),
     message: t('skills.deleteMsg', { name }),
@@ -155,27 +195,48 @@ async function remove() {
             <label class="global-toggle" :class="{ on: isGlobal, busy: scopeBusy }">
               <input type="checkbox" :checked="isGlobal" :disabled="scopeBusy" @change="toggleGlobal" />
               <span class="track"><span class="thumb" /></span>
-              <span class="global-text">{{ t('skills.globalAll') }}</span>
+              <span class="global-text">{{ isWorkspace ? t('skills.wsAll') : t('skills.globalAll') }}</span>
             </label>
           </div>
-          <template v-if="!isGlobal">
-            <div v-if="agentStore.agents.length" class="agent-chips">
-              <button
-                v-for="a in agentStore.agents"
-                :key="a.id"
-                type="button"
-                class="agent-chip"
-                :class="{ checked: (a.skillIds ?? []).includes(props.id) }"
-                :disabled="scopeBusy"
-                @click="toggleAgent(a.id)"
-              >
-                <Avatar :name="a.name" :avatar="a.avatar" :size="20" />
-                <span class="chip-name">{{ a.name }}</span>
-              </button>
-            </div>
-            <p v-else class="scope-hint">{{ t('skills.noAgents') }}</p>
+          <template v-if="isWorkspace">
+            <template v-if="!isGlobal && wsMembers.length">
+              <div class="ws-members-label">{{ t('skills.wsMembers') }}</div>
+              <div class="agent-chips">
+                <button
+                  v-for="m in wsMembers"
+                  :key="m.id"
+                  type="button"
+                  class="agent-chip"
+                  :class="{ checked: memberAllowed(m.id) }"
+                  :disabled="scopeBusy"
+                  @click="toggleWsMember(m.id)"
+                >
+                  <Avatar :name="m.name" :size="20" />
+                  <span class="chip-name">{{ m.name }}</span>
+                </button>
+              </div>
+            </template>
           </template>
-          <p v-else class="scope-hint">{{ t('skills.globalHint') }}</p>
+          <template v-else>
+            <template v-if="!isGlobal">
+              <div v-if="agentStore.agents.length" class="agent-chips">
+                <button
+                  v-for="a in agentStore.agents"
+                  :key="a.id"
+                  type="button"
+                  class="agent-chip"
+                  :class="{ checked: (a.skillIds ?? []).includes(props.id) }"
+                  :disabled="scopeBusy"
+                  @click="toggleAgent(a.id)"
+                >
+                  <Avatar :name="a.name" :avatar="a.avatar" :size="20" />
+                  <span class="chip-name">{{ a.name }}</span>
+                </button>
+              </div>
+              <p v-else class="scope-hint">{{ t('skills.noAgents') }}</p>
+            </template>
+            <p v-else class="scope-hint">{{ t('skills.globalHint') }}</p>
+          </template>
         </div>
 
         <div class="resources">
@@ -398,6 +459,13 @@ async function remove() {
 
   .scope-hint {
     margin-top: $spacing-sm;
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+  }
+
+  // 工作区技能的成员范围配置：标签行 + 成员 chips（复用 agent-chip 样式）
+  .ws-members-label {
+    margin-top: $spacing-md;
     font-size: $font-size-xs;
     color: $text-tertiary;
   }

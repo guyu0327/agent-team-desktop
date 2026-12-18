@@ -34,11 +34,29 @@ contextBridge.exposeInMainWorld('agentTeam', {
   getLoginItem: () => ipcRenderer.invoke('app:get-login-item'),
   setLoginItem: (open) => ipcRenderer.invoke('app:set-login-item', open),
   setTheme: (theme) => ipcRenderer.invoke('system:set-theme', theme),
+  // 应用更新（设置页「关于」）：检查新版后可选前往下载页手动装，或应用内下载后退出安装；
+  // onUpdateEvent 订阅主进程状态推送，返回解绑函数
+  checkForUpdate: () => ipcRenderer.invoke('update:check'),
+  openUpdatePage: () => ipcRenderer.invoke('update:open-page'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  getUpdateState: () => ipcRenderer.invoke('update:state'),
+  onUpdateEvent: (cb) => {
+    const listener = (_e, s) => cb(s)
+    ipcRenderer.on('update:event', listener)
+    return () => ipcRenderer.removeListener('update:event', listener)
+  },
   // 拖拽文件转本机绝对路径（Electron 44 起 File.path 已移除）；非桌面模式下无此方法
   pathForFile: (file) => webUtils.getPathForFile(file),
-  // 自绘红绿灯（macOS）：侧边栏顶部按钮触发的窗口控制
+  // 自绘窗口控制（macOS 红绿灯 / Windows 标题条三钮）：最小化、最大化-还原切换
   windowMinimize: () => ipcRenderer.send('win:minimize'),
   windowToggleMaximize: () => ipcRenderer.send('win:toggle-maximize'),
+  // 最大化状态变化推送（Windows 还原/最大化图标切换），返回解绑函数
+  onMaximizedChange: (cb) => {
+    const listener = (_e, v) => cb(v)
+    ipcRenderer.on('win:maximized', listener)
+    return () => ipcRenderer.removeListener('win:maximized', listener)
+  },
   // 关闭确认：主进程拦截关闭后通知前端弹应用内样式的确认框，前端回报用户选择；
   // 界面挂载后先上报就绪，此后点关闭不再走原生对话框
   closeUiReady: () => ipcRenderer.send('app:close-ui-ready'),

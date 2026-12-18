@@ -9,6 +9,8 @@ defineProps<{
   conversation: Conversation
   name: string
   avatar: string
+  /** 头像底色哈希键（单聊传智能体名/agentId、群聊传会话 id）：显示名会变，底色身份键不跟 */
+  colorKey?: string
   active?: boolean
   typing?: boolean
   pinned?: boolean
@@ -29,9 +31,10 @@ defineProps<{
         :members="groupMembers"
         :fallback-name="name"
         :fallback-avatar="avatar"
+        :fallback-color-key="colorKey"
         :size="40"
       />
-      <Avatar v-else :name="name" :avatar="avatar" :size="40" />
+      <Avatar v-else :name="name" :avatar="avatar" :color-key="colorKey" :size="40" />
       <span v-if="conversation.unreadCount > 0" class="badge">
         {{ conversation.unreadCount > 99 ? '99+' : conversation.unreadCount }}
       </span>

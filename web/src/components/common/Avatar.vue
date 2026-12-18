@@ -6,6 +6,8 @@ const props = defineProps<{
   name: string
   avatar?: string
   size?: number
+  /** 底色哈希键：缺省按 name。显示名会变的场景（归档会话标题、群名）由调用方传稳定身份键 */
+  colorKey?: string
 }>()
 
 const spec = computed(() => parseAvatar(props.avatar))
@@ -19,9 +21,9 @@ const emoji = computed(() => (!spec.value && props.avatar ? props.avatar : ''))
 
 // 展示文字：自定义文字优先，否则名称首字（内置头像不渲染文字）
 const text = computed(() => (isBuiltin.value || emoji.value ? '' : textSpec.value?.text || props.name.charAt(0)))
-// 内置头像固定品牌底色，不按名字哈希
+// 内置头像固定品牌底色，不按名字哈希；无自定义色时按 colorKey（身份键）哈希，不随显示名漂移
 const bg = computed(() =>
-  isBuiltin.value ? 'var(--c-bg-panel)' : textSpec.value?.color || hashColor(props.name),
+  isBuiltin.value ? 'var(--c-bg-panel)' : textSpec.value?.color || hashColor(props.colorKey ?? props.name),
 )
 
 // 文字越长字号越小，配合 break-all 自动换行

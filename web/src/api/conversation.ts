@@ -71,8 +71,17 @@ export function createGroup(
   memberIds: string[],
   chatMode: 'passive' | 'free' = 'passive',
   hostAgentId?: string | null,
+  workspace?: string | null,
 ): Promise<Conversation> {
-  return request('/conversations/group', { method: 'POST', body: { name, memberIds, chatMode, hostAgentId } })
+  return request('/conversations/group', {
+    method: 'POST',
+    body: { name, memberIds, chatMode, hostAgentId, workspace: workspace || null },
+  })
+}
+
+/** 设置/更换/清除群聊工作区：workspace 传 null/空串清除；未手动改名的群自动跟随目录名 */
+export function setConversationWorkspace(id: string, workspace: string | null): Promise<Conversation> {
+  return request(`/conversations/${id}/workspace`, { method: 'PUT', body: { workspace: workspace || '' } })
 }
 
 /** 设置/更换群聊编排者（会话角色）：agentId 传空串清除，回到全员依次回复 */
@@ -91,6 +100,17 @@ export function regenerateConversationTitle(id: string): Promise<{ name: string 
 
 export function pinConversation(id: string, pinned: boolean): Promise<void> {
   return request(`/conversations/${id}/pin`, { method: 'PUT', body: { pinned } })
+}
+
+/**
+ * 会话级模型/推理强度切换（单聊）：一次只改一个字段，另一个传 undefined（后端 null=保持不变）。
+ * modelName 传预设内模型 ID，空串清掉回落预设默认；reasoningEffort 传 low/medium/high，空串清掉跟随预设
+ */
+export function setConversationModel(
+  id: string,
+  payload: { modelName?: string | null; reasoningEffort?: string | null },
+): Promise<void> {
+  return request(`/conversations/${id}/model`, { method: 'PUT', body: payload })
 }
 
 export function setConversationMode(id: string, mode: 'passive' | 'free'): Promise<void> {
@@ -114,6 +134,11 @@ export async function forkConversation(id: string, uptoMessageId?: string): Prom
 
 export function markRead(id: string): Promise<void> {
   return request(`/conversations/${id}/read`, { method: 'POST', body: {} })
+}
+
+/** 标记未读：服务端把 lastReadAt 回拨到最后一条非用户消息之前，未读数 ≥1，打开会话即恢复已读 */
+export function markUnread(id: string): Promise<void> {
+  return request(`/conversations/${id}/unread`, { method: 'POST', body: {} })
 }
 
 export function addMembers(id: string, agentIds: string[]): Promise<Conversation> {
@@ -206,7 +231,7 @@ export async function getRoundStats(conversationId: string): Promise<RoundStats[
 export interface SendStreamHandlers {
   onUserMessage?(msg: Message): void
   /** 消息所属会话由 e.conversationId 指定（编排协作时成员消息可能进入其他会话） */
-  onReplyStart?(e: { messageId: string; agentId: string; conversationId?: string }): void
+  onReplyStart?(e: { messageId: string; agentId: string; conversationId?: string; taskId?: string; taskName?: string }): void
   /** 一位成员即将开始回复（模型思考窗口，含接龙/依次回复的间隔期，比 reply_start 早） */
   onReplyPending?(e: { agentId: string; conversationId: string }): void
   /** 推理模型的思考过程增量：带 messageId 时渲染进气泡，否则在思考条内展示（不落库、不重放） */

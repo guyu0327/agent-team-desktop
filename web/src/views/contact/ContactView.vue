@@ -10,8 +10,8 @@ import { useAgentStore } from '@/stores/agent'
 import { useConversationStore } from '@/stores/conversation'
 import { useModelPresetStore } from '@/stores/modelPreset'
 import { useBuiltinAgentStore } from '@/stores/builtinAgent'
-import { confirmAction } from '@/composables/confirm'
 import { showToast } from '@/composables/toast'
+import { confirmDeleteAgent, notifyDissolved } from '@/composables/agentDelete'
 import { t } from '@/i18n'
 
 const route = useRoute()
@@ -188,6 +188,7 @@ const memoryTarget = ref<Agent | null>(null)
 const ctxItems = computed(() => [
   { key: 'chat', label: t('contact.chat') },
   { key: 'edit', label: t('common.edit') },
+  { key: 'clone', label: t('contact.clone') },
   { key: 'history', label: t('contact.history') },
   { key: 'memory', label: t('contact.memoryData') },
   { key: 'delete', label: t('common.delete'), danger: true },
@@ -217,18 +218,25 @@ async function onCtxSelect(key: string) {
     router.push(`/contact/${agent.id}/edit`)
     return
   }
-  if (key === 'delete') {
-    const ok = await confirmAction({
-      title: t('contact.deleteWarn'),
-      message: t('contact.deleteMsg', { name: agent.name }),
-      confirmText: t('contact.deleteOk'),
-      danger: true,
-    })
-    if (!ok) return
+  if (key === 'clone') {
+    // 克隆：除 id 外整包复制（头像/分组/模型与图像预设/提示词/温度/字数范围/技能绑定），
+    // 仅名称加「-克隆」后缀；store 内落库并排序到本体正后方（本地持久化）
     try {
-      await agentStore.removeAgent(agent.id)
+      const clone = await agentStore.cloneAgent(agent)
+      showToast(t('contact.cloneDone', { name: clone.name }))
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : t('common.opFailed'))
+    }
+    return
+  }
+  if (key === 'delete') {
+    if (!(await confirmDeleteAgent(agent))) return
+    try {
+      const dissolved = await agentStore.removeAgent(agent.id)
       await conversationStore.handleAgentRemoved()
       if (route.params.id === agent.id) router.push('/contact')
+      // 因成员不足被连带解散的群，单独提示让用户知道哪些群消失了
+      notifyDissolved(dissolved)
     } catch (e) {
       showToast(e instanceof Error ? e.message : t('contact.deleteFailed'))
     }
@@ -287,7 +295,14 @@ async function onCtxSelect(key: string) {
           </template>
         </div>
 
-        <div v-if="groups.length === 0" class="empty">{{ t('contact.empty') }}</div>
+        <!-- 空态与搜索无结果分开：搜索不到只说没匹配，真空态才给创建引导 -->
+        <div v-if="groups.length === 0" class="empty">
+          <template v-if="searching">{{ t('contact.emptySearch') }}</template>
+          <template v-else>
+            <p>{{ t('contact.empty') }}</p>
+            <p class="hint">{{ t('contact.emptyHint') }}</p>
+          </template>
+        </div>
         <ContextMenu
           v-if="ctx"
           :x="ctx.x"
@@ -485,10 +500,20 @@ async function onCtxSelect(key: string) {
 }
 
 .empty {
-  padding: $spacing-xxl;
+  padding: $spacing-xxl $spacing-lg;
   text-align: center;
   color: $text-tertiary;
   font-size: $font-size-sm;
+
+  p {
+    margin: 0;
+  }
+
+  .hint {
+    margin-top: $spacing-sm;
+    font-size: $font-size-xs;
+    opacity: 0.7;
+  }
 }
 
 .content-area {

@@ -68,8 +68,18 @@ const currentTask = computed(() => {
   return null
 })
 
+/** 任务触发的回合执行中（与列表「进行中」同口径：reply_start 带任务标记；会话里手动聊天不算） */
+const taskExecuting = computed(() => conversationStore.isTaskRunning(props.id))
+
 function statusLabel(status: ScheduledTask['status']): string {
-  return status === 'active' ? t('tasks.statusActive') : status === 'paused' ? t('tasks.statusPaused') : t('tasks.statusDone')
+  if (status === 'active') return taskExecuting.value ? t('tasks.statusActive') : t('tasks.statusEnabled')
+  return status === 'paused' ? t('tasks.statusPaused') : t('tasks.statusDone')
+}
+
+/** 头部状态胶囊配色：active 细分进行中（绿）/已启动（蓝），暂停/完成沿用状态本身 */
+function statusClass(status: ScheduledTask['status']): string {
+  if (status === 'active') return taskExecuting.value ? 'active' : 'enabled'
+  return status
 }
 
 async function refreshTasks() {
@@ -223,7 +233,7 @@ function senderInfo(msg: Message): { name: string; avatar?: string } {
     return { name: userStore.user?.name ?? t('chat.replySelf'), avatar: userStore.user?.avatar }
   }
   const agent = agentStore.getById(msg.senderId)
-  return { name: agent?.name ?? t('common.unknownAgent'), avatar: agent?.avatar }
+  return { name: agent?.name ?? t('common.deletedAgent'), avatar: agent?.avatar }
 }
 
 /** 任务线程内消息带任务名徽标，与同线程其他任务区分；群消息按会话编排者标注（会话角色，动态；自由讨论休眠不标） */
@@ -320,6 +330,24 @@ async function scrollToBottom() {
 async function forceScrollToBottom() {
   stickToBottom.value = true
   await scrollToBottom()
+}
+
+// ---------- 显示更早的对话：before 游标向前翻页，前插后锚定视口（按插入前后 scrollHeight 差值补偿 scrollTop） ----------
+const loadingOlder = ref(false)
+async function loadOlder() {
+  if (loadingOlder.value) return
+  const el = listRef.value
+  const anchor = el ? el.scrollHeight : 0
+  const convId = props.id
+  loadingOlder.value = true
+  try {
+    await conversationStore.loadOlder(convId)
+  } finally {
+    loadingOlder.value = false
+  }
+  if (props.id !== convId) return
+  await nextTick()
+  if (el) el.scrollTop += el.scrollHeight - anchor
 }
 
 function jumpToBottom() {
@@ -565,7 +593,7 @@ async function onMoreSelect(key: string) {
         >
           {{ t('chat.memberCount', { n: conversation.memberIds.length }) }}
         </button>
-        <span v-if="currentTask" class="task-status" :class="currentTask.status">
+        <span v-if="currentTask" class="task-status" :class="statusClass(currentTask.status)">
           {{ statusLabel(currentTask.status) }}
         </span>
         <!-- 上下文用量圆片 + 明细面板：点预算值打开压缩设置；压缩中转圈/失败叹号挂在圆片旁 -->
@@ -614,6 +642,14 @@ async function onMoreSelect(key: string) {
 
     <div class="list-wrap">
       <div ref="listRef" class="message-list" @scroll="onListScroll">
+        <button
+          v-if="visibleMessages.length > 0 && conversationStore.hasOlder(props.id)"
+          class="load-older"
+          :disabled="loadingOlder"
+          @click="loadOlder"
+        >
+          {{ loadingOlder ? t('chat.loadingEarlier') : t('chat.showEarlier') }}
+        </button>
         <template v-for="(msg, i) in visibleMessages" :key="msg.id">
           <div v-if="shouldShowDivider(i)" class="time-divider">
             {{ formatDividerTime(msg.timestamp) }}
@@ -776,6 +812,30 @@ async function onMoreSelect(key: string) {
   }
 }
 
+/* 显示更早的对话：消息区顶部居中的幽灵按钮 */
+.load-older {
+  display: block;
+  margin: $spacing-sm auto $spacing-xs;
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid $border-color;
+  color: $text-secondary;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color $transition-fast, border-color $transition-fast;
+
+  &:hover:not(:disabled) {
+    color: $primary-color;
+    border-color: $primary-color;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+}
+
 .view-header {
   display: flex;
   align-items: center;
@@ -818,6 +878,11 @@ async function onMoreSelect(key: string) {
       &.active {
         background: rgba(52, 211, 153, 0.14);
         color: #34d399;
+      }
+
+      &.enabled {
+        background: rgba(96, 165, 250, 0.14);
+        color: #60a5fa;
       }
 
       &.paused {

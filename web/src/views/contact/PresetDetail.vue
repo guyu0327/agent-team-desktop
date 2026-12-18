@@ -49,13 +49,23 @@ const metaRows = computed(() => {
     { label: t('models.apiLabel'), value: p.baseUrl, warn: false },
     { label: t('models.keyLabel'), value: p.hasKey ? t('models.keyConfigured') : t('models.keyMissing'), warn: !p.hasKey },
   ]
-  if (p.protocol === 'openai-chat') {
-    // reasoning_effort 是 OpenAI 规范参数，仅该格式展示；其余格式不发送
+  // 模型列表按用户拖拽顺序展示；默认调用模型为用户点选项，单独一行
+  const models = (p.models ?? []).join('、')
+  if (models) {
+    rows.push({ label: t('presetForm.modelsLabel'), value: models, warn: false })
+  }
+  if (p.defaultModel) {
+    rows.push({ label: t('models.defaultLabel'), value: p.defaultModel, warn: false })
+  }
+  if (!isImage.value) {
+    // 统一推理强度对所有对话协议生效：后端按模型家族换算为各家思考参数，前端只展示档位名
     const effort = p.reasoningEffort ?? ''
     const labels: Record<string, string> = {
       low: t('presetForm.reasoningLow'),
       medium: t('presetForm.reasoningMedium'),
       high: t('presetForm.reasoningHigh'),
+      xhigh: t('presetForm.reasoningXhigh'),
+      max: t('presetForm.reasoningMax'),
     }
     rows.push({ label: t('presetForm.reasoningLabel'), value: labels[effort] ?? t('presetForm.reasoningDefault'), warn: false })
   }

@@ -17,21 +17,43 @@ interface StructuredItem {
 }
 
 const structured = computed(() =>
-  CHANGELOG.map((entry) => ({
-    ...entry,
-    items: entry.items.map<StructuredItem>((item) => {
-      const text = changelogText(item)
-      // 分隔符统一为英文冒号+空格（zh 文件已归一），条目详情内部的冒号不受影响
-      const i = text.indexOf(': ')
-      return i <= 0 ? { topic: text, detail: '' } : { topic: text.slice(0, i), detail: text.slice(i + 2) }
-    }),
+  CHANGELOG.map((group) => ({
+    key: group.version || 'unreleased',
+    version: group.version,
+    date: group.date,
+    entries: group.entries.map((entry) => ({
+      date: entry.date,
+      items: entry.items.map<StructuredItem>((item) => {
+        const text = changelogText(item)
+        // 分隔符统一为英文冒号+空格（zh 文件已归一），条目详情内部的冒号不受影响
+        const i = text.indexOf(': ')
+        return i <= 0 ? { topic: text, detail: '' } : { topic: text.slice(0, i), detail: text.slice(i + 2) }
+      }),
+    })),
   })),
 )
 
+// 「当前版本」标记：优先钉在版本号匹配的已发布组；本地构建的版本尚未发布时（无匹配）钉在顶部「开发中」组
+const currentKey = computed(() => {
+  const want = `v${APP_VERSION}`
+  const hit = structured.value.find((g) => g.version === want)
+  return hit?.key ?? structured.value[0]?.key ?? ''
+})
+
+// 版本组折叠：默认只展开「当前版本」所在的组，其余收起，点组头切换
+const expandedGroups = ref(new Set<string>())
+if (currentKey.value) expandedGroups.value.add(currentKey.value)
+
+function toggleGroup(key: string) {
+  const next = new Set(expandedGroups.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expandedGroups.value = next
+}
+
 const expanded = ref(new Set<string>())
 
-function toggleItem(date: string, idx: number) {
-  const key = `${date}#${idx}`
+function toggleItem(key: string) {
   const next = new Set(expanded.value)
   if (next.has(key)) next.delete(key)
   else next.add(key)
@@ -49,28 +71,36 @@ function toggleItem(date: string, idx: number) {
     <div class="changelog-card">
       <h3 class="title">{{ t('changelog.title') }}</h3>
       <div class="entry-list">
-        <div v-for="entry in structured" :key="entry.date" class="entry">
-          <div class="entry-head">
-            <span class="version">v{{ entry.date.replaceAll('-', '.') }}</span>
-            <span v-if="entry.date.replaceAll('-', '.') === APP_VERSION" class="current-chip">{{ t('changelog.currentVersion') }}</span>
-          </div>
-          <ol class="items">
-            <li v-for="(item, idx) in entry.items" :key="`${entry.date}#${idx}`" :class="{ expandable: !!item.detail }">
-              <button
-                v-if="item.detail"
-                class="item-toggle"
-                type="button"
-                @click="toggleItem(entry.date, idx)"
-              >
-                <svg class="item-caret" :class="{ open: expanded.has(`${entry.date}#${idx}`) }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M6 9l6 6 6-6" />
-                </svg>
-                <span class="item-topic">{{ item.topic }}</span>
-              </button>
-              <span v-else class="item-topic">{{ item.topic }}</span>
-              <div v-if="item.detail && expanded.has(`${entry.date}#${idx}`)" class="item-detail">{{ item.detail }}</div>
-            </li>
-          </ol>
+        <div v-for="group in structured" :key="group.key" class="group">
+          <button class="entry-head" type="button" @click="toggleGroup(group.key)">
+            <span class="version">{{ group.version || t('changelog.unreleased') }}</span>
+            <span v-if="group.key === currentKey" class="current-chip">{{ t('changelog.currentVersion') }}</span>
+            <svg class="group-caret" :class="{ open: expandedGroups.has(group.key) }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </button>
+          <template v-if="expandedGroups.has(group.key)">
+            <div v-for="entry in group.entries" :key="entry.date" class="day-block">
+              <div class="day-label">{{ entry.date.replaceAll('-', '.') }}</div>
+              <ol class="items">
+                <li v-for="(item, idx) in entry.items" :key="`${group.key}#${entry.date}#${idx}`" :class="{ expandable: !!item.detail }">
+                  <button
+                    v-if="item.detail"
+                    class="item-toggle"
+                    type="button"
+                    @click="toggleItem(`${group.key}#${entry.date}#${idx}`)"
+                  >
+                    <svg class="item-caret" :class="{ open: expanded.has(`${group.key}#${entry.date}#${idx}`) }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                    <span class="item-topic">{{ item.topic }}</span>
+                  </button>
+                  <span v-else class="item-topic">{{ item.topic }}</span>
+                  <div v-if="item.detail && expanded.has(`${group.key}#${entry.date}#${idx}`)" class="item-detail">{{ item.detail }}</div>
+                </li>
+              </ol>
+            </div>
+          </template>
         </div>
       </div>
       <div class="actions">
@@ -124,8 +154,19 @@ function toggleItem(date: string, idx: number) {
   display: flex;
   align-items: center;
   gap: $spacing-sm;
-  padding-bottom: $spacing-xs;
+  width: 100%;
+  padding: 0 0 $spacing-xs;
+  border: none;
   border-bottom: 1px solid $border-light;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color $transition-fast;
+
+  &:hover .version {
+    filter: brightness(1.2);
+  }
 
   .version {
     font-size: $font-size-sm;
@@ -142,10 +183,34 @@ function toggleItem(date: string, idx: number) {
     color: $primary-color;
     background: rgba(var(--c-primary-rgb), 0.12);
   }
+
+  .group-caret {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    margin-left: auto;
+    color: $text-tertiary;
+    transform: rotate(-90deg);
+    transition: transform $transition-fast;
+
+    &.open {
+      transform: rotate(0);
+    }
+  }
+}
+
+.day-block {
+  margin-top: $spacing-md;
+
+  .day-label {
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+    font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+  }
 }
 
 .items {
-  margin-top: $spacing-sm;
+  margin-top: $spacing-xs;
   padding-left: 22px;
   display: flex;
   flex-direction: column;

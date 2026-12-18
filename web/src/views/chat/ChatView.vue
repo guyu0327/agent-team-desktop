@@ -8,6 +8,7 @@ import { useModelPresetStore } from '@/stores/modelPreset'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import { openSettings, showSettings } from '@/composables/settingsModal'
 import { forkConversation, stopOrchestration } from '@/api/conversation'
+import { fetchEffortCapability, type EffortCapability } from '@/api/modelPreset'
 import { getWechatStatus, updateWechatSettings, type WechatStatus } from '@/api/wechat'
 import { getQqStatus, updateQqSettings, type QqStatus } from '@/api/qq'
 import type { Agent, AskRequest, Attachment, Message, MessageQuote, OpRequest } from '@/types'
@@ -19,6 +20,7 @@ import { isSessionGrantableOp } from '@/utils/opTypes'
 import SessionGrantsPopover from '@/components/common/SessionGrantsPopover.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import ContextMeter from './ContextMeter.vue'
+import ModelSwitcher from './ModelSwitcher.vue'
 import ChatMenu from './components/ChatMenu.vue'
 import HistoryPopover from './components/HistoryPopover.vue'
 import BackgroundTasksChip from './components/BackgroundTasksChip.vue'
@@ -474,6 +476,72 @@ const configTip = computed(() => {
   return null
 })
 
+// ---- 会话级模型切换（单聊）：预设内点选，落库后下一回合生效 ----
+const singlePreset = computed(() => {
+  const a = singleAgent.value
+  return a && a.presetId ? presetStore.findById(a.presetId) : undefined
+})
+
+const modelOptions = computed(() => singlePreset.value?.models ?? [])
+
+// 生效模型：会话点选（仍在预设列表内）优先，否则预设默认
+const currentModel = computed(() => {
+  const picked = conversation.value?.modelName
+  if (picked && modelOptions.value.includes(picked)) return picked
+  return singlePreset.value?.defaultModel ?? ''
+})
+
+// 展示条件：应用内单聊（通道会话桌面端只读、群聊不适用）、预设存在且有可选模型
+const showModelSwitcher = computed(() => {
+  const conv = conversation.value
+  return !!conv && conv.type === 'single' && !conv.channel
+    && !!singleAgent.value && !!singlePreset.value && modelOptions.value.length > 0
+})
+
+async function onSwitchModel(model: string) {
+  try {
+    await conversationStore.switchModel(props.id, model)
+  } catch (err) {
+    alertAction(err instanceof Error ? err.message : t('common.opFailed'))
+  }
+}
+
+// 会话级推理强度：'' = 跟随预设（点选值仅认五档，异常值按跟随预设展示）
+const currentEffort = computed(() => {
+  const picked = conversation.value?.reasoningEffort
+  return picked === 'low' || picked === 'medium' || picked === 'high' || picked === 'xhigh' || picked === 'max'
+    ? picked
+    : ''
+})
+
+async function onPickEffort(effort: string) {
+  try {
+    await conversationStore.switchEffort(props.id, effort)
+  } catch (err) {
+    alertAction(err instanceof Error ? err.message : t('common.opFailed'))
+  }
+}
+
+// ---- 推理能力查询：当前生效模型的档位支持集，供切换器灰显与悬浮提示 ----
+// 查询失败静默回落无灰显（服务端档位夹紧兜底，不影响发送）
+const effortCapability = ref<EffortCapability | null>(null)
+let effortCapSeq = 0
+watch(
+  [() => singlePreset.value?.id, currentModel],
+  async ([pid, model]) => {
+    effortCapability.value = null
+    const seq = ++effortCapSeq
+    if (!pid || !model) return
+    try {
+      const cap = await fetchEffortCapability(pid, model)
+      if (seq === effortCapSeq) effortCapability.value = cap
+    } catch {
+      // 静默：能力目录仅用于展示增强
+    }
+  },
+  { immediate: true },
+)
+
 const inputPlaceholder = computed(() => {
   // 回复/讨论进行中：发送即插话（当前成员说完生效）——发送按钮此时是停止键，靠提示告知键盘入口
   if (conversationStore.isTyping(props.id)) {
@@ -738,7 +806,7 @@ function senderInfo(msg: Message): { name: string; avatar?: string } {
     return { name: userStore.user?.name ?? t('chat.replySelf'), avatar: userStore.user?.avatar }
   }
   const agent = agentStore.getById(msg.senderId)
-  return { name: agent?.name ?? t('common.unknownAgent'), avatar: agent?.avatar }
+  return { name: agent?.name ?? t('common.deletedAgent'), avatar: agent?.avatar }
 }
 
 function senderBadge(msg: Message): string | undefined {
@@ -836,6 +904,24 @@ async function forceScrollToBottom() {
 
 function jumpToBottom() {
   forceScrollToBottom()
+}
+
+// ---------- 显示更早的对话：before 游标向前翻页，前插后锚定视口（记录插入前 scrollHeight，按差值补偿 scrollTop，看的消息不跳位） ----------
+const loadingOlder = ref(false)
+async function loadOlder() {
+  if (loadingOlder.value) return
+  const el = listRef.value
+  const anchor = el ? el.scrollHeight : 0
+  const convId = props.id
+  loadingOlder.value = true
+  try {
+    await conversationStore.loadOlder(convId)
+  } finally {
+    loadingOlder.value = false
+  }
+  if (props.id !== convId) return
+  await nextTick()
+  if (el) el.scrollTop += el.scrollHeight - anchor
 }
 
 // ---------- 音乐律动：电脑播放的声音经系统回环采集，导航刻度按频段像频谱柱一样跳动（开关在设置 → 系统设置） ----------
@@ -1228,6 +1314,14 @@ function onKeydown(e: KeyboardEvent) {
 
     <div class="list-wrap">
       <div ref="listRef" class="message-list" @scroll="onListScroll">
+        <button
+          v-if="messages.length > 0 && conversationStore.hasOlder(props.id)"
+          class="load-older"
+          :disabled="loadingOlder"
+          @click="loadOlder"
+        >
+          {{ loadingOlder ? t('chat.loadingEarlier') : t('chat.showEarlier') }}
+        </button>
         <template v-for="(msg, i) in messages" :key="msg.id">
           <div v-if="shouldShowDivider(i)" class="time-divider">
             {{ formatDividerTime(msg.timestamp) }}
@@ -1533,6 +1627,19 @@ function onKeydown(e: KeyboardEvent) {
           </span>
           <div v-if="compressErrOpen && compressError" class="compress-err-pop">{{ compressError }}</div>
         </div>
+        <!-- 会话级模型切换：上下文用量右侧，点开向上弹出预设内模型列表与推理强度档位，下一回合生效 -->
+        <ModelSwitcher
+          v-if="showModelSwitcher"
+          :models="modelOptions"
+          :default-model="singlePreset?.defaultModel ?? ''"
+          :current="currentModel"
+          :preset-effort="singlePreset?.reasoningEffort ?? ''"
+          :current-effort="currentEffort"
+          :capability="effortCapability"
+          :disabled="canStopReply"
+          @select="onSwitchModel"
+          @pick-effort="onPickEffort"
+        />
         <!-- 语音转文字：按住说话实时转写（未配置时点击前往设置） -->
         <span
           class="send-mic"
@@ -1614,6 +1721,30 @@ function onKeydown(e: KeyboardEvent) {
   &:hover {
     color: $primary-color;
     border-color: $primary-color;
+  }
+}
+
+/* 显示更早的对话：消息区顶部居中的幽灵按钮 */
+.load-older {
+  display: block;
+  margin: $spacing-sm auto $spacing-xs;
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid $border-color;
+  color: $text-secondary;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color $transition-fast, border-color $transition-fast;
+
+  &:hover:not(:disabled) {
+    color: $primary-color;
+    border-color: $primary-color;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
   }
 }
 
@@ -2793,7 +2924,8 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-/* 上下文注入量指示（发送行左下角）：文字 + 压缩转圈/失败叹号同排，错误气泡锚定在其上方 */
+/* 上下文注入量指示（发送行左下角）：文字 + 压缩转圈/失败叹号同排，错误气泡锚定在其上方；
+   有模型切换器时由切换器承担把发送键推到右端的 auto 边距，自身紧贴圆片右侧 */
 .ctx-status {
   position: relative;
   display: flex;
@@ -2801,6 +2933,14 @@ function onKeydown(e: KeyboardEvent) {
   gap: 6px;
   margin-right: auto;
   min-width: 0;
+}
+
+.send-row:has(.model-switcher) .ctx-status {
+  margin-right: 0;
+}
+
+.send-row .model-switcher {
+  margin-right: auto;
 }
 
 .ctx-size {

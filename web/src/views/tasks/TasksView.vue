@@ -23,7 +23,7 @@ const keyword = ref('')
 /** 新建（null）或编辑（任务对象）共用同一个表单弹窗 */
 const showForm = ref(false)
 const formTask = ref<ScheduledTask | null>(null)
-/** 会话 -> 其下任务（左侧子列表用），进行中在前、暂停次之、已完成最后 */
+/** 会话 -> 其下任务（左侧子列表用），已启动/进行中在前、暂停次之、已完成最后 */
 const tasksByConv = ref<Record<string, ScheduledTask[]>>({})
 /** 已展开任务子列表的会话 */
 const expanded = ref(new Set<string>())
@@ -53,8 +53,9 @@ onMounted(() => {
 // 流式回合结束/任务操作后 store 会重拉任务会话列表，子列表借机同步（AI 新建的任务也能及时出现）
 watch(() => conversationStore.taskConversations, () => refreshTasks())
 
-function displayOf(c: Conversation): { name: string; avatar: string } {
-  if (c.type === 'group') return { name: c.name, avatar: '👥' }
+function displayOf(c: Conversation): { name: string; avatar: string; colorKey?: string } {
+  // 群聊底色键 = 会话 id：群名改名后 👥 底色不漂移；单任务显示名就是智能体名，天然稳定
+  if (c.type === 'group') return { name: c.name, avatar: '👥', colorKey: c.id }
   const agent = c.agentId ? agentStore.getById(c.agentId) : undefined
   return { name: agent?.name ?? t('message.deletedAgent'), avatar: agent?.avatar ?? '' }
 }
@@ -72,9 +73,20 @@ function groupMembersOf(c: Conversation) {
 function groupBadge(c: Conversation): { label: string; cls: string } | undefined {
   const task = tasksByConv.value[c.id]?.[0]
   if (!task) return undefined
-  if (task.status === 'active') return { label: t('tasks.statusActive'), cls: 'st-active' }
+  if (task.status === 'active') {
+    // 已启动≠进行中：仅任务触发的回合真正在跑（reply_start 带任务标记）才显示进行中
+    return conversationStore.isTaskRunning(c.id)
+      ? { label: t('tasks.statusActive'), cls: 'st-active' }
+      : { label: t('tasks.statusEnabled'), cls: 'st-enabled' }
+  }
   if (task.status === 'paused') return { label: t('tasks.statusPaused'), cls: 'st-paused' }
   return { label: t('tasks.statusDone'), cls: 'st-done' }
+}
+
+/** 主体行名称后的任务数标签：不展开也能看出该智能体挂了几个定时任务（协作群本身就是一个任务，不标数） */
+function taskCountLabel(c: Conversation): string | undefined {
+  const n = tasksByConv.value[c.id]?.length ?? 0
+  return n > 0 ? t('tasks.taskCount', { n }) : undefined
 }
 
 const filteredConversations = computed(() => {
@@ -297,10 +309,11 @@ async function onFormSaved(conversationId: string) {
               :conversation="c"
               :name="displayOf(c).name"
               :avatar="displayOf(c).avatar"
+              :color-key="displayOf(c).colorKey"
               :group-members="groupMembersOf(c)"
               :active="c.id === activeId"
               :typing="conversationStore.isTyping(c.id)"
-              :badge="c.type === 'group' ? groupBadge(c)?.label : undefined"
+              :badge="c.type === 'group' ? groupBadge(c)?.label : taskCountLabel(c)"
               :badge-class="c.type === 'group' ? groupBadge(c)?.cls : undefined"
             />
           </router-link>
@@ -315,15 +328,21 @@ async function onFormSaved(conversationId: string) {
               @contextmenu.prevent="taskCtx = { x: $event.clientX, y: $event.clientY, task }"
             >
               <span class="task-name">{{ task.name }}</span>
-              <span v-if="task.status === 'active'" class="task-status running">{{ t('tasks.statusActive') }}</span>
+              <!-- active 细分两态：任务触发回合执行中=进行中，其余=已启动（任务会话里手动聊天不算执行） -->
+              <span v-if="task.status === 'active' && conversationStore.isTaskRunning(c.id)" class="task-status running">{{ t('tasks.statusActive') }}</span>
+              <span v-else-if="task.status === 'active'" class="task-status enabled">{{ t('tasks.statusEnabled') }}</span>
               <span v-else-if="task.status === 'paused'" class="task-status paused">{{ t('tasks.statusPaused') }}</span>
               <span v-else-if="task.status === 'done'" class="task-status done">{{ t('tasks.statusDone') }}</span>
             </button>
           </div>
         </template>
+        <!-- 空态与搜索无结果分开：搜索不到只说没匹配，真空态才给创建引导 -->
         <div v-if="filteredConversations.length === 0" class="empty">
-          <p>{{ t('tasks.empty') }}</p>
-          <p class="hint">{{ t('tasks.emptyHint') }}</p>
+          <template v-if="keyword.trim()">{{ t('tasks.emptySearch') }}</template>
+          <template v-else>
+            <p>{{ t('tasks.empty') }}</p>
+            <p class="hint">{{ t('tasks.emptyHint') }}</p>
+          </template>
         </div>
         <ContextMenu
           v-if="taskCtx"
@@ -422,6 +441,11 @@ async function onFormSaved(conversationId: string) {
       color: #34d399;
     }
 
+    &.st-enabled {
+      background: rgba(96, 165, 250, 0.14);
+      color: #60a5fa;
+    }
+
     &.st-paused {
       background: rgba(250, 157, 59, 0.14);
       color: #fa9d3b;
@@ -496,6 +520,10 @@ async function onFormSaved(conversationId: string) {
 
       &.running {
         color: #34d399;
+      }
+
+      &.enabled {
+        color: #60a5fa;
       }
 
       &.paused {

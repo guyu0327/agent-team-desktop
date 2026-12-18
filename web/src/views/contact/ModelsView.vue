@@ -7,7 +7,6 @@ import { isChatProtocol } from '@/utils/preset'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import SearchBar from '@/components/common/SearchBar.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
-import ConsoleLinksPopover from './ConsoleLinksPopover.vue'
 import ApplyAgentsDialog from './ApplyAgentsDialog.vue'
 import { showToast } from '@/composables/toast'
 import { t } from '@/i18n'
@@ -17,7 +16,6 @@ const router = useRouter()
 const presetStore = useModelPresetStore()
 
 const searchQuery = ref('')
-const showConsole = ref(false)
 
 const COLLAPSE_KEY = 'models-collapsed-groups'
 
@@ -171,7 +169,14 @@ async function onCtxSelect(key: string) {
           </template>
         </div>
 
-        <div v-if="groups.length === 0" class="empty">{{ t('models.empty') }}</div>
+        <!-- 空态与搜索无结果分开：搜索不到只说没匹配，真空态才给创建引导 -->
+        <div v-if="groups.length === 0" class="empty">
+          <template v-if="searching">{{ t('models.emptySearch') }}</template>
+          <template v-else>
+            <p>{{ t('models.empty') }}</p>
+            <p class="hint">{{ t('models.emptyHint') }}</p>
+          </template>
+        </div>
         <ContextMenu
           v-if="ctx"
           :x="ctx.x"
@@ -182,20 +187,23 @@ async function onCtxSelect(key: string) {
         />
       </div>
       <div class="console-entry">
-        <button type="button" class="console-btn" @click="showConsole = true">
+        <button
+          type="button"
+          class="console-btn"
+          :class="{ active: route.name === 'ModelCatalog' }"
+          @click="router.push('/models/catalog')"
+        >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 17l6-6-6-6" />
-            <path d="M12 19h8" />
+            <path d="M3.5 17.5v-11l7 8 7-8v11" />
+            <rect x="19" y="14.5" width="3" height="3" rx="0.5" fill="currentColor" stroke="none" />
           </svg>
-          {{ t('models.console') }}
+          {{ t('catalog.section') }}
         </button>
       </div>
     </aside>
     <section class="content-area">
       <router-view />
     </section>
-
-    <ConsoleLinksPopover v-if="showConsole" @close="showConsole = false" />
 
     <ApplyAgentsDialog
       v-if="applyTarget"
@@ -393,10 +401,20 @@ async function onCtxSelect(key: string) {
 }
 
 .empty {
-  padding: $spacing-xxl;
+  padding: $spacing-xxl $spacing-lg;
   text-align: center;
   color: $text-tertiary;
   font-size: $font-size-sm;
+
+  p {
+    margin: 0;
+  }
+
+  .hint {
+    margin-top: $spacing-sm;
+    font-size: $font-size-xs;
+    opacity: 0.7;
+  }
 }
 
 .console-entry {
@@ -423,6 +441,11 @@ async function onCtxSelect(key: string) {
   }
 
   &:hover {
+    background: $bg-panel-hover;
+    color: $primary-color;
+  }
+
+  &.active {
     background: $bg-panel-hover;
     color: $primary-color;
   }

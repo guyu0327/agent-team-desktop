@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted } from 'vue'
 import { desktop } from '@/api/desktop'
 import { showCloseModal, dontAsk, chooseClose, requestClose } from '@/composables/closeConfirm'
 import { t } from '@/i18n'
+import UpdateModal from '@/components/common/UpdateModal.vue'
 
 // 阻止浏览器/Electron 对文件拖拽的默认导航（打开文件）；输入区自身的 drop 处理不受影响
 const preventDragNavigation = (e: DragEvent) => e.preventDefault()
@@ -24,6 +25,7 @@ onBeforeUnmount(() => {
 
 <template>
   <router-view />
+  <UpdateModal />
   <div v-if="showCloseModal" class="close-mask">
     <div class="close-card">
       <h3 class="close-title">{{ t('close.title') }}</h3>

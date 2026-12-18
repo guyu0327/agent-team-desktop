@@ -38,7 +38,7 @@ async function nameResolver(): Promise<(id: string) => string> {
   } catch {
     /* 忽略：名字缺失时由回调退回 ID */
   }
-  return (id) => map.get(id) ?? (id || t('common.unknownAgent'))
+  return (id) => map.get(id) ?? (id || t('common.deletedAgent'))
 }
 
 function kindLabelOf(conv: Conversation, kind: ExportKind): string {

@@ -201,7 +201,7 @@ function senderInfo(msg: Message): { name: string; avatar?: string } {
     return { name: userStore.user?.name ?? t('chat.replySelf'), avatar: userStore.user?.avatar }
   }
   const agent = agentStore.getById(msg.senderId)
-  return { name: agent?.name ?? t('common.unknownAgent'), avatar: agent?.avatar }
+  return { name: agent?.name ?? t('common.deletedAgent'), avatar: agent?.avatar }
 }
 
 function senderBadge(msg: Message): string | undefined {

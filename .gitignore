@@ -16,3 +16,10 @@ resources/icon.ico
 # 日志
 *.log
 .idea
+
+# 更新链路本地联调配置（test-updater.js 动态生成）
+dev-app-update.yml
+
+# 本地临时目录：数据冷备与验收截图（含用户数据，勿入库）
+.tmp_backup/
+.tmp_shots/

@@ -39,6 +39,10 @@
   --c-chip-border: rgba(255, 255, 255, 0.12);
 
   --c-titlebar-text: rgba(230, 230, 230, 0.45);
+  /* Windows 自绘窗口三钮符号色：对齐原原生 overlay 的实色 #999 观感（文字仍用上面的弱化色） */
+  --c-titlebar-glyph: #999999;
+  /* 三钮悬停底（最小化/最大化，关闭钮恒红）：用户校准 5%，两主题一致观感 */
+  --c-titlebar-btn-hover: rgba(255, 255, 255, 0.05);
 }
 
 html[data-theme='light'] {
@@ -70,6 +74,8 @@ html[data-theme='light'] {
   --c-chip-border: rgba(0, 0, 0, 0.1);
 
   --c-titlebar-text: rgba(0, 0, 0, 0.4);
+  --c-titlebar-glyph: rgba(0, 0, 0, 0.6);
+  --c-titlebar-btn-hover: rgba(0, 0, 0, 0.05);
 }
 
 html,
@@ -141,6 +147,16 @@ input[type='number']::-webkit-outer-spin-button {
   &:hover {
     opacity: 1;
   }
+}
+
+/* 日期输入的原生日历弹层配色只认 color-scheme（不读应用变量，默认跟随操作系统），
+   按界面主题钉死在输入框上，弹层随界面深浅；浅色同样显式声明，防暗色系统下反着来 */
+html[data-theme='dark'] input[type='datetime-local'] {
+  color-scheme: dark;
+}
+
+html[data-theme='light'] input[type='datetime-local'] {
+  color-scheme: light;
 }
 
 html[data-theme='dark'] input[type='number']::-webkit-inner-spin-button,

@@ -6,7 +6,7 @@ import { useConversationStore } from '@/stores/conversation'
 import { useModelPresetStore } from '@/stores/modelPreset'
 import { useSkillStore } from '@/stores/skill'
 import { useOutsideClose } from '@/composables/outsideClose'
-import { confirmAction } from '@/composables/confirm'
+import { confirmDeleteAgent, notifyDissolved } from '@/composables/agentDelete'
 import { showToast } from '@/composables/toast'
 import Avatar from '@/components/common/Avatar.vue'
 import AgentMemoryModal from './AgentMemoryModal.vue'
@@ -73,17 +73,13 @@ async function startChat() {
 
 async function remove() {
   if (!agent.value) return
-  const ok = await confirmAction({
-    title: t('contact.deleteWarn'),
-    message: t('contact.deleteMsg', { name: agent.value.name }),
-    confirmText: t('contact.deleteOk'),
-    danger: true,
-  })
-  if (!ok) return
+  if (!(await confirmDeleteAgent(agent.value))) return
   try {
-    await agentStore.removeAgent(agent.value.id)
+    const dissolved = await agentStore.removeAgent(agent.value.id)
     await conversationStore.handleAgentRemoved()
     router.push('/contact')
+    // 因成员不足被连带解散的群，单独提示让用户知道哪些群消失了
+    notifyDissolved(dissolved)
   } catch (e) {
     showToast(e instanceof Error && e.message ? e.message : t('common.opFailed'))
   }

@@ -5,6 +5,7 @@ import { useConversationStore } from '@/stores/conversation'
 import { useModelPresetStore } from '@/stores/modelPreset'
 import Avatar from '@/components/common/Avatar.vue'
 import { showToast } from '@/composables/toast'
+import { desktop } from '@/api/desktop'
 import type { Agent } from '@/types'
 import { t } from '@/i18n'
 
@@ -26,6 +27,28 @@ const selectedIds = ref<string[]>([])
 /** 编排者（会话角色）：建群只能建被动群，自由讨论进群后在群菜单里切（避免建群时不设主持、
  *  日后切被动模式出现没有主持人的情况）；在已选成员中指定，默认第一个勾选的 */
 const hostId = ref('')
+/** 会话工作区（可选）：本群专属的文件读写根目录；选择后群名未填时自动预填目录名，用户仍可改 */
+const workspace = ref('')
+const pickingWs = ref(false)
+
+async function pickWorkspace() {
+  if (pickingWs.value) return
+  pickingWs.value = true
+  try {
+    const dir = await desktop.pickDirectory({ title: t('chat.workspacePick') })
+    if (dir) {
+      workspace.value = dir
+      // 工作区即项目身份：群名还空着就把目录名预填进去（可见、可改；后端对空名同样有兜底）
+      if (!name.value.trim()) {
+        name.value = dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ''
+      }
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : t('common.opFailed'))
+  } finally {
+    pickingWs.value = false
+  }
+}
 
 // 勾选变化时保持 hostId 始终指向已选成员：取消了主持的勾选则顺延给下一个已选成员
 function syncHost() {
@@ -87,6 +110,7 @@ async function create() {
       selectedIds.value,
       'passive',
       hostId.value || null,
+      workspace.value.trim() || null,
     )
     emit('created', conv.id)
   } catch (e) {
@@ -108,8 +132,31 @@ async function create() {
       <h2 class="modal-title">{{ t('message.newGroup') }}</h2>
 
       <div class="field">
-        <label class="label">{{ t('chat.groupName') }}</label>
+        <label class="label" :title="t('chat.workspaceHint')">{{ t('chat.groupName') }}</label>
         <input v-model="name" class="input" :placeholder="t('message.namePlaceholder')" autofocus />
+      </div>
+
+      <div class="field ws-field">
+        <label class="label" :title="t('chat.workspaceHint')">{{ t('chat.workspace') }}</label>
+        <div class="ws-row">
+          <span class="ws-path" :class="{ empty: !workspace }">{{ workspace || t('chat.workspaceNone') }}</span>
+          <button type="button" class="ws-btn" :title="t('chat.workspacePick')" @click="pickWorkspace">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+          </button>
+          <button
+            v-if="workspace"
+            type="button"
+            class="ws-btn"
+            :title="t('chat.workspaceClear')"
+            @click="workspace = ''"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="field members-field">
@@ -248,6 +295,58 @@ async function create() {
 .members-field {
   flex: 1;
   min-height: 0;
+}
+
+.ws-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ws-path {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid $border-color;
+  border-radius: $radius-md;
+  font-size: $font-size-sm;
+  color: $text-primary;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+
+  &.empty {
+    color: $text-secondary;
+    direction: ltr;
+  }
+}
+
+.ws-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: $radius-md;
+  border: 1px solid $border-color;
+  background: transparent;
+  color: $text-secondary;
+  cursor: pointer;
+  transition: border-color $transition-fast, color $transition-fast;
+
+  svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  &:hover {
+    border-color: $primary-color;
+    color: $primary-color;
+  }
 }
 
 .host-chips {

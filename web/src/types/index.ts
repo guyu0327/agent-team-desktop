@@ -26,6 +26,14 @@ export interface Agent {
 
 export type AgentDraft = Omit<Agent, 'id'>
 
+/** 智能体删除前影响面：仍在场的单聊/群聊数量 + 删除后将因成员不足解散的群聊名单 */
+export interface AgentUsage {
+  singles: number
+  groups: number
+  /** 删除后成员将不足 2 人、随之解散的群聊名（含聊天记录一并删除） */
+  dissolves: string[]
+}
+
 /** 智能体长期记忆条目（聊天中智能体自行记录，详情页可管理） */
 export interface AgentMemory {
   id: string
@@ -43,9 +51,9 @@ export interface Skill {
   agentCount: number
   /** 全局技能：所有智能体可用（含未单独勾选的） */
   global: boolean
-  /** 所在扫描根标识：agents=正本(~/.agents/skills)，claude/cursor/gemini=厂商目录，legacy=旧目录 */
+  /** 所在扫描根标识：agents=~/.agents/skills，claude/cursor/gemini=厂商目录，legacy=旧目录 */
   source: string
-  /** 来源展示名（正本 / Claude / Cursor / Gemini / 旧目录） */
+  /** 来源展示名（.agents / .claude / .cursor / .gemini / .dsh / 旧目录） */
   sourceLabel: string
   /** 同名技能已被更高优先级根遮蔽（不参与挂载，仅展示提醒） */
   shadowed: boolean
@@ -58,7 +66,7 @@ export interface SkillDetail {
   /** SKILL.md 正文（不含 frontmatter） */
   content: string
   updatedAt: number | null
-  /** 全局技能：所有智能体可用（含未单独勾选的） */
+  /** 全局技能：所有智能体可用（含未单独勾选的）；工作区技能转译为「启用状态」 */
   global: boolean
   /** 技能目录绝对路径（打开资源管理器用） */
   dir: string
@@ -67,6 +75,16 @@ export interface SkillDetail {
   /** 所在扫描根标识与展示名 */
   source: string
   sourceLabel: string
+  /** 工作区技能专用：绑定该工作区的群聊成员并集（含主持人），可配置谁能用；用户级为 null */
+  members: AgentRef[] | null
+  /** 工作区技能专用：成员白名单（scope.json agents 数组），空 = 全体成员可用；用户级为 null */
+  scopeAgents: string[] | null
+}
+
+/** 智能体轻引用（id + 展示名）：工作区技能成员范围配置用 */
+export interface AgentRef {
+  id: string
+  name: string
 }
 
 export interface SkillDraft {
@@ -74,6 +92,29 @@ export interface SkillDraft {
   name: string
   description: string
   content: string
+}
+
+/** 项目技能：项目工作区 .agents/skills 下的一个技能（skillId 为工作区编码 ID） */
+export interface ProjectSkill {
+  skillId: string
+  /** 技能目录名 */
+  dirName: string
+  name: string
+  description: string
+  updatedAt: number | null
+}
+
+/** 项目技能分组：每个绑定会话工作区的目录一组 */
+export interface ProjectSkillGroup {
+  /** 工作区绝对路径 */
+  workspace: string
+  /** 目录名（尾段） */
+  label: string
+  /** 绑定该工作区的群聊名称 */
+  conversations: string[]
+  /** 这些群聊的成员智能体并集（含主持人）：成员范围配置的候选集 */
+  members: AgentRef[]
+  skills: ProjectSkill[]
 }
 
 export interface Conversation {
@@ -96,6 +137,8 @@ export interface Conversation {
   forkSourceName?: string | null
   /** 群聊编排者（会话角色，非智能体全局身份）：被动模式由他协调；空=未设置，全员依次回复 */
   hostAgentId?: string | null
+  /** 群聊工作区：本群专属的文件读写根目录（绝对路径）；null=用全局主工作区 */
+  workspace?: string | null
   pinned?: boolean
   lastMessage: string
   lastMessageTime: number | null
@@ -110,6 +153,10 @@ export interface Conversation {
   qqPeer?: string | null
   /** QQ 会话类型：c2c=私聊 | group=群聊（决定列表名前缀「QQ」/「QQ群」） */
   qqKind?: 'c2c' | 'group' | null
+  /** 会话级模型切换（单聊）：点选的预设内模型 ID；空/未设置按预设默认模型处理 */
+  modelName?: string | null
+  /** 会话级推理强度（单聊）：点选的档位 low/medium/high；空/未设置按预设档位处理（后端按协议换算思考参数） */
+  reasoningEffort?: string | null
 }
 
 /** 消息/授权共用的附件信息：path 为服务器上的真实绝对路径；image 类型可直接展示并交给视觉模型 */
@@ -305,24 +352,31 @@ export type ModelPresetProtocol =
   | 'openai-image'
   | 'siliconflow-image'
 
-/** 模型预设：apiKey 永不返回，仅回传 hasKey 状态 */
+/** 模型预设：apiKey 永不返回，仅回传 hasKey 状态；一条预设 = 一个供应商连接 + 有序模型列表 */
 export interface ModelPreset {
   id: string
+  /** 预设显示名（供应商名/地址域名），不参与调用 */
   name: string
   protocol: ModelPresetProtocol
   baseUrl: string
   hasKey: boolean
+  /** 有序模型 ID 列表（顺序为用户拖拽的自由排列，与默认无关） */
+  models: string[]
+  /** 默认调用模型（用户点选指定） */
+  defaultModel: string
   remark: string
   /** 推理强度：空串不发送该参数，部分服务商需显式 low/medium/high 开启思考 */
   reasoningEffort: string
 }
 
-/** 编辑时 apiKey 留空表示保持不变 */
+/** 编辑时 apiKey 留空表示保持不变；name 为显示名（前端自动推导），可空 */
 export interface ModelPresetDraft {
   name: string
   protocol: ModelPresetProtocol
   baseUrl: string
   apiKey?: string
+  models: string[]
+  defaultModel: string
   remark: string
   reasoningEffort: string
 }

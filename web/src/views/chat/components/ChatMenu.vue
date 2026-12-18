@@ -7,6 +7,7 @@ import { useAgentStore } from '@/stores/agent'
 import { useConversationStore } from '@/stores/conversation'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import { resetGroupConversation } from '@/api/conversation'
+import { desktop } from '@/api/desktop'
 import { resetWechatConversation } from '@/api/wechat'
 import { resetQqConversation } from '@/api/qq'
 import { exportConversation } from '@/utils/chatExport'
@@ -191,6 +192,38 @@ function saveName() {
   }
 }
 
+// —— 会话工作区（群聊）：本群专属的文件读写根目录；未手动改名的群改工作区时群名自动跟随目录名 ——
+const wsPicking = ref(false)
+
+async function pickWorkspace() {
+  if (wsPicking.value) return
+  wsPicking.value = true
+  try {
+    const dir = await desktop.pickDirectory({ title: t('chat.workspacePick') })
+    if (dir && dir !== props.conversation.workspace) {
+      await conversationStore.setGroupWorkspace(props.conversation.id, dir)
+    }
+  } catch (e) {
+    alertAction(e instanceof Error ? e.message : t('common.opFailed'))
+  } finally {
+    wsPicking.value = false
+  }
+}
+
+async function clearWorkspace() {
+  const ok = await confirmAction({
+    title: t('chat.workspaceClear'),
+    message: t('chat.workspaceClearMsg'),
+    confirmText: t('chat.workspaceClear'),
+  })
+  if (!ok) return
+  try {
+    await conversationStore.setGroupWorkspace(props.conversation.id, null)
+  } catch (e) {
+    alertAction(e instanceof Error ? e.message : t('common.opFailed'))
+  }
+}
+
 function toggleKick() {
   kicking.value = !kicking.value
 }
@@ -272,6 +305,25 @@ function openAgent(agent: Agent) {
             <path d="m18 2 4 4-13 13H5v-4z" />
           </svg>
         </button>
+      </div>
+
+      <div class="ws-section">
+        <div class="section-title" :title="t('chat.workspaceHint')">{{ t('chat.workspace') }}</div>
+        <div class="ws-row">
+          <span class="ws-path" :class="{ empty: !conversation.workspace }" :title="conversation.workspace || t('chat.workspaceNone')">
+            {{ conversation.workspace || t('chat.workspaceNone') }}
+          </span>
+          <button class="ws-btn" :title="t('chat.workspacePick')" @click="pickWorkspace">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+          </button>
+          <button v-if="conversation.workspace" class="ws-btn" :title="t('chat.workspaceClear')" @click="clearWorkspace">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="mode-section">
@@ -578,6 +630,60 @@ function openAgent(agent: Agent) {
     gap: 4px;
     font-size: $font-size-base;
     color: $text-primary;
+  }
+}
+
+.ws-section {
+  // 与群聊名称/群聊模式同节奏：上分隔线 + 统一左右内边距，菜单项区自带 border-top 承接下方分界
+  padding: $spacing-sm $spacing-md $spacing-md;
+  border-top: 1px solid $border-light;
+}
+
+.ws-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ws-path {
+  flex: 1;
+  min-width: 0;
+  font-size: $font-size-sm;
+  color: $text-primary;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+
+  &.empty {
+    color: $text-secondary;
+    direction: ltr;
+  }
+}
+
+.ws-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: $radius-sm;
+  border: none;
+  background: transparent;
+  color: $text-secondary;
+  cursor: pointer;
+  transition: background $transition-fast, color $transition-fast;
+
+  svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  &:hover {
+    background: $bg-panel-hover;
+    color: $primary-color;
   }
 }
 

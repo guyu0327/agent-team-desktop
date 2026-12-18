@@ -9,6 +9,7 @@ import { getAsrStreamSettings, updateAsrStreamSettings } from '@/api/asr'
 import { clearAnySearchSettings, getAnySearchSettings, updateAnySearchSettings } from '@/api/anysearch'
 import type { AnySearchStatus, AsrStreamStatus } from '@/types'
 import { desktop, openLocalPath } from '@/api/desktop'
+import { hasUpdatePending, openUpdateModal } from '@/composables/updates'
 import { confirmAction } from '@/composables/confirm'
 import { settingsSection } from '@/composables/settingsModal'
 import { closePref, loadClosePref, setClosePref } from '@/composables/closeConfirm'
@@ -22,7 +23,7 @@ import {
   type ThemeMode,
 } from '@/composables/appearance'
 import { t } from '@/i18n'
-import { APP_VERSION, GITHUB_REPO_URL, CSDN_BLOG_URL } from '@/constants/app'
+import { APP_VERSION, GITHUB_REPO_URL, MANUAL_URL } from '@/constants/app'
 import { startTour } from '@/composables/tutorial'
 import { useMusicDance } from '@/composables/musicDance'
 import ChangelogModal from './ChangelogModal.vue'
@@ -174,13 +175,15 @@ async function saveLimits() {
 const launchAtLogin = ref(false)
 const launchBusy = ref(false)
 
-/** 预算以 K tokens 为单位（后端存 token 数，UI 层 ×1000 换算），范围 50-1000；压缩强制常开、无开关 */
+/** 预算以 K tokens 为单位（后端存 token 数，UI 层 ×1000 换算），范围 50-1000；压缩强制常开、无开关。
+ *  生效预算常驻按 min(此值, 会话当前模型的官方上下文窗口) 取小，模型未收录回落此值 */
 const compressionBudget = ref(100)
 const savedCompressionBudget = ref(100)
 const compressionSaving = ref(false)
 const compressionFeedback = ref<{ ok: boolean; text: string } | null>(null)
 
-const compressionDirty = computed(() => compressionBudget.value !== savedCompressionBudget.value)
+const compressionDirty = computed(() =>
+  compressionBudget.value !== savedCompressionBudget.value)
 
 function resetCompression() {
   compressionBudget.value = savedCompressionBudget.value
@@ -326,6 +329,9 @@ const showChangelog = ref(false)
 const showLogs = ref(false)
 const showStorage = ref(false)
 
+// 应用更新（仅桌面模式）：检查发现新版时，侧边栏设置入口与关于导航项亮红点提醒；
+// 「关于」版本号右侧显示红标签，点击打开全局更新弹窗（状态在主进程与弹窗 composable，重开不丢）
+
 // 左侧导航式布局（参照微信设置）：一次只显示一页
 const activePage = ref('general')
 const setPage = (k: string) => {
@@ -389,6 +395,7 @@ onMounted(async () => {
   if (target) {
     activePage.value = PAGE_OF_SECTION[target] ?? activePage.value
   }
+  // 目录状态加载失败静默（模型页展示为占位，不影响其余设置）
   try {
     const s = await getWorkspaceSettings()
     root.value = s.root
@@ -741,6 +748,7 @@ function replayTour() {
         <button class="nav-item" :class="{ on: activePage === 'about' }" @click="setPage('about')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></svg>
           <span>{{ t('settings.about') }}</span>
+          <span v-if="hasUpdatePending" class="nav-update-dot" />
         </button>
       </aside>
       <div class="settings-content">
@@ -1035,7 +1043,7 @@ function replayTour() {
           <p class="compression-always">{{ t('settings.compressionAlwaysOn') }}</p>
 
           <div class="field">
-            <label class="label">{{ t('settings.compressionBudget') }}</label>
+            <label class="label" :title="t('settings.compressionBudgetDesc')">{{ t('settings.compressionBudget') }}</label>
             <input
               v-model.number="compressionBudget"
               class="input"
@@ -1065,6 +1073,9 @@ function replayTour() {
               <path d="M9 6l6 6-6 6" />
             </svg>
           </button>
+          <button v-if="hasUpdatePending" class="update-new-tag" @click="openUpdateModal">
+            {{ t('updates.versionTag') }}
+          </button>
         </div>
 
         <div class="about-row">
@@ -1078,14 +1089,13 @@ function replayTour() {
         </div>
 
         <div class="about-row">
-          <span class="about-label">{{ t('settings.blog') }}</span>
-          <button class="link-btn" :title="t('settings.blogTip')" @click="openExternal(CSDN_BLOG_URL)">
-            <svg class="csdn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" />
-              <path d="M14 2v6h6" />
-              <path d="M8 13h8M8 17h5" />
+          <span class="about-label">{{ t('settings.manual') }}</span>
+          <button class="link-btn" :title="t('settings.manualTip')" @click="openExternal(MANUAL_URL)">
+            <svg class="manual-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
             </svg>
-            {{ t('settings.blogLink') }}
+            {{ t('settings.manualLink') }}
           </button>
         </div>
       </div>
@@ -1211,6 +1221,15 @@ function replayTour() {
       color: $primary-color;
       font-weight: 500;
     }
+
+    .nav-update-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #fa5151;
+      flex-shrink: 0;
+      margin-left: auto;
+    }
   }
 }
 
@@ -1311,6 +1330,12 @@ function replayTour() {
     gap: 4px;
     font-size: $font-size-base;
     color: $text-primary;
+  }
+
+  .row-sub {
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+    word-break: break-all;
   }
 }
 
@@ -1719,15 +1744,36 @@ function replayTour() {
   }
 }
 
+// 版本号右侧红标签：有待处理的新版本时显示，点击打开全局更新弹窗
+// 比相邻版本号小一号、收紧内边距，只做轻量提示不抢版本号的视觉主角
+.update-new-tag {
+  margin-left: $spacing-sm;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: $font-size-xs;
+  line-height: 1.5;
+  color: #fff;
+  background: #fa5151;
+  cursor: pointer;
+  transition: background $transition-fast;
+
+  &:hover {
+    background: #e04545;
+  }
+}
+
 .version-btn {
   display: flex;
   align-items: center;
   gap: 2px;
+  // 与下方 link-btn 同内边距：全局按钮重置未清 UA 默认 padding（1px 6px），
+  // 不显式对齐会导致版本号比下两行的图标列左偏 6px、行高也更矮
+  padding: 4px $spacing-md;
   font-size: $font-size-sm;
   font-weight: 600;
   color: $primary-color;
   cursor: pointer;
-  transition: opacity $transition-fast;
+  transition: opacity $transition-fast, background $transition-fast;
 
   svg {
     width: 14px;
@@ -1735,6 +1781,7 @@ function replayTour() {
   }
 
   &:hover {
+    background: $bg-hover;
     opacity: 0.8;
     text-decoration: underline;
   }
@@ -1760,12 +1807,12 @@ function replayTour() {
     background: $bg-hover;
     color: $text-primary;
 
-    .csdn-icon {
-      color: #fc5531;
+    .manual-icon {
+      color: $primary-color;
     }
   }
 
-  .csdn-icon {
+  .manual-icon {
     color: $text-tertiary;
     transition: color $transition-fast;
   }

@@ -1,4 +1,4 @@
-import type { Agent, AgentAutoFillDraft, AgentDraft, AgentMemory } from '@/types'
+import type { Agent, AgentAutoFillDraft, AgentDraft, AgentMemory, AgentUsage } from '@/types'
 import { request } from './http'
 
 export function listAgents(): Promise<Agent[]> {
@@ -18,8 +18,14 @@ export function updateAgent(id: string, draft: AgentDraft): Promise<Agent> {
   return request(`/agents/${id}`, { method: 'PUT', body: draft })
 }
 
-export function deleteAgent(id: string): Promise<void> {
+/** 删除智能体；返回因成员不足被一并解散的群聊名，供 toast 提示 */
+export function deleteAgent(id: string): Promise<{ dissolved?: string[] }> {
   return request(`/agents/${id}`, { method: 'DELETE' })
+}
+
+/** 删除前影响面：仍在场的单聊/群聊数量 + 将随删除解散的群聊名单 */
+export function agentUsage(id: string): Promise<AgentUsage> {
+  return request(`/agents/${id}/usage`)
 }
 
 export function listMemories(id: string): Promise<AgentMemory[]> {

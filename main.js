@@ -12,6 +12,10 @@ const isDev = process.argv.includes('--dev')
 // 视觉验收用：AGENTTEAM_CDP=1 时开启 Chromium 远程调试口（仅本机），供会话内截图验收界面
 if (process.env.AGENTTEAM_CDP) {
   app.commandLine.appendSwitch('remote-debugging-port', '9222')
+  // 调试会话常在窗口被遮挡/最小化时截图，禁用遮挡判定与后台节流，保证 compositor 持续出帧
+  app.commandLine.appendSwitch('disable-renderer-backgrounding')
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 }
 
 // ---------- 主题外观（深色/浅色，系统设置里切换，持久化到 userData） ----------
@@ -153,6 +157,8 @@ async function startBackend() {
     `--app.workspace.root=${path.join(userData, 'workspace')}`,
     // 后台任务输出日志目录：与数据库同级的 data/bgtasks（不传后端默认相对 CWD，打包态会落错位置）
     `--app.background-task.log-dir=${path.join(userData, 'data', 'bgtasks')}`,
+    // 模型能力目录运行时快照目录：与数据库同级的 data/catalog（同上，不传会落错位置）
+    `--app.catalog.dir=${path.join(userData, 'data', 'catalog')}`,
     `--app.security.token=${backendToken}`,
     // 安装目录传给后端：主工作区禁止设置到安装目录内（重装/卸载会清空该目录）
     // 注意 Spring 程序参数必须放在 -jar 之后，放前面会被 JVM 当作自身选项拒绝启动
@@ -233,11 +239,9 @@ function createWindow() {
     height: 800,
     autoHideMenuBar: true,
     title: '智群 AgentTeam',
-    // Windows：隐藏原生标题栏，最小化/最大化/关闭仍由系统绘制（灰色符号，可融合暗色底），
-    // 图标+标题由前端自绘成低亮度样式；mac/linux 保持原生栏不受影响
-    ...(process.platform === 'win32'
-      ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#1f1f1f', symbolColor: '#999999', height: 32 } }
-      : {}),
+    // Windows：隐藏原生标题栏，最小化/最大化/关闭三钮也由前端自绘（.titlebar-controls，跟随主题，
+    // 系统截屏与页面截图都可见）；图标+标题同样由前端自绘成低亮度样式；mac/linux 保持原生栏不受影响
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden' } : {}),
     show: false,
     // macOS 隐藏标题栏（Windows 保持系统标题栏）；红绿灯由前端侧边栏自绘，原生的一组比侧边栏宽、会戳进内容区
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' } : {}),
@@ -300,6 +304,10 @@ function createWindow() {
       app.quit()
     }
   })
+  // 最大化状态变化推给前端：Windows 自绘窗口控制按钮据此切换最大化/还原图标
+  win.on('maximize', () => win.webContents.send('win:maximized', true))
+  win.on('unmaximize', () => win.webContents.send('win:maximized', false))
+
   createTray(win)
   return win
 }
@@ -457,6 +465,10 @@ ipcMain.handle('system:set-theme', (_e, theme) => {
   return pref
 })
 
+// ---------- 应用更新（设置页「关于」+ 全局弹窗）：逻辑在 update-service.js（main 与更新自测脚本共用） ----------
+
+const updateService = require('./update-service')
+
 // ---------- 原生文件选择（系统资源管理器对话框） ----------
 
 /**
@@ -516,6 +528,8 @@ ipcMain.on('win:toggle-maximize', (e) => {
 
 ipcMain.on('app:close-ui-ready', () => {
   closeUiReady = true
+  // 前端界面就绪：此时更新弹窗组件已挂载，启动自动检查的结果推送能送达（每次启动检查一次，失败静默）
+  updateService.startupCheck()
 })
 
 ipcMain.on('app:close-choice', (_e, choice) => {

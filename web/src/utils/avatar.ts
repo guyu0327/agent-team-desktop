@@ -41,3 +41,17 @@ export function hashColor(name: string): string {
   for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) | 0
   return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length]
 }
+
+/**
+ * 创建时落色：把「自动配色」物化成固定色值段写进 avatar（`#RRGGBB|文字`），
+ * 颜色在创建那一刻定死，此后改名/AI 重命名/归档都不再参与哈希计算。
+ * 已带自定义色、图片、内置标记的原样返回；无自定义色（含空值/旧表情等
+ * 无法解析的值）按名称哈希落色，自定义文字段保留。色值取当前同名哈希，
+ * 物化前后肉眼无变化。返回值与入参不同即为需要回写的信号。
+ */
+export function materializeAvatarColor(avatar: string, name: string): string {
+  const spec = parseAvatar(avatar)
+  if (spec && (spec.kind !== 'text' || spec.color)) return avatar
+  const text = spec && spec.kind === 'text' ? (spec.text ?? '') : ''
+  return encodeAvatar(text, hashColor(name))
+}
