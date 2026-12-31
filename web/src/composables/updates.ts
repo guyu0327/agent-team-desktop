@@ -22,7 +22,8 @@ if (desktop?.getUpdateState) {
   unbind = desktop.onUpdateEvent?.((s) => {
     state.value = s
     if (s.phase !== 'available' && s.phase !== 'error') { updateStarting.value = false; updateStartFailed.value = false }
-    if (s.phase === 'available') updateStartFailed.value = false
+    if (s.phase === 'available' || s.phase === 'downloading') updateStartFailed.value = false
+    if (s.phase === 'error') updateStarting.value = false
     // 需要用户知悉的推进（发现新版 / 下载完成询问 / 下载失败）都重弹：用户上次关掉的是旧状态
     if (s.phase === 'available' || s.phase === 'downloaded' || s.phase === 'error') dismissed.value = false
   }) ?? null
@@ -35,6 +36,8 @@ export { updateStarting, updateStartFailed }
 
 export function beginUpdateDownload() {
   if (updatePhase.value !== 'available' && updatePhase.value !== 'error') return false
+  // 连续点击保护：首次点击已进入启动中，后续点击不再重复发起 IPC（避免失败回调误报）
+  if (updateStarting.value) return false
   updateStarting.value = true
   updateStartFailed.value = false
   return true

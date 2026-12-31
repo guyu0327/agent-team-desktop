@@ -21,9 +21,15 @@ let updateState = { phase: 'idle' }
 let startupCheckInProgress = false
 // 当前应用内下载的取消令牌：取消只终止本次下载，保留 available 状态供重试
 let activeDownloadToken = null
-let cancelledByUser = false
 // 单次下载会话标记：异步设置代理期间用户可能已经取消或重新发起，旧回调不能改动新状态
 let downloadGeneration = 0
+// 最近一次用户取消对应的代次：旧下载的 update-cancelled / error 到达时若代次已前进（已发起新下载）则忽略
+let cancelledDownloadGeneration = 0
+// electron-updater 当前在途的下载任务（取消后可能尚未清理完）；新下载必须等它收尾再启动，
+// 否则 downloadUpdate() 会直接复用仍在取消中的旧 downloadPromise
+let downloadTask = null
+// 当前代次的 downloadUpdate 是否已真正启动（等待系统代理 / 等旧任务收尾期间为 false）
+let downloadRunning = false
 
 /** 打包态（或显式配置本地联调源）才支持检查；dev 态 electron-updater 会直接跳过导致前端卡在 checking */
 function updateSupported() {
@@ -61,7 +67,9 @@ function setupUpdater() {
   if (!app.isPackaged && UPDATE_FEED) {
     const fs = require('fs')
     const path = require('path')
-    const devConfigPath = path.join(app.getPath('userData'), 'dev-app-update.yml')
+    const devConfigDir = app.getPath('userData')
+    fs.mkdirSync(devConfigDir, { recursive: true })
+    const devConfigPath = path.join(devConfigDir, 'dev-app-update.yml')
     fs.writeFileSync(devConfigPath, `provider: generic\nurl: ${UPDATE_FEED}\n`, 'utf8')
     autoUpdater.updateConfigPath = devConfigPath
     autoUpdater.forceDevUpdateConfig = true
@@ -71,7 +79,6 @@ function setupUpdater() {
     : { provider: 'github', owner: 'guyu0327', repo: 'agent-team-desktop' })
   autoUpdater.on('update-available', (info) => {
     startupCheckInProgress = false
-    cancelledByUser = false
     setUpdateState({
       phase: 'available',
       latestVersion: info.version,
@@ -84,6 +91,8 @@ function setupUpdater() {
     setUpdateState({ phase: 'latest', latestVersion: info.version, error: undefined })
   })
   autoUpdater.on('download-progress', (p) => {
+    // 取消后旧下载可能还会补发一次进度；非当前运行中的下载事件不覆盖状态
+    if (!downloadRunning || updateState.phase !== 'downloading') return
     setUpdateState({
       phase: 'downloading',
       percent: Math.round(p.percent),
@@ -93,24 +102,26 @@ function setupUpdater() {
     })
   })
   autoUpdater.on('update-downloaded', (info) => {
-    downloadGeneration += 1
+    downloadRunning = false
     activeDownloadToken = null
-    cancelledByUser = false
-    setUpdateState({ phase: 'downloaded', latestVersion: info.version })
+    setUpdateState({ phase: 'downloaded', latestVersion: info.version, error: undefined })
   })
   autoUpdater.on('update-cancelled', () => {
-    downloadGeneration += 1
+    // 旧下载的取消事件若晚于新下载发起（代次已前进），不得把新下载状态改回 available
+    if (downloadRunning || downloadGeneration !== cancelledDownloadGeneration) return
     activeDownloadToken = null
-    cancelledByUser = true
     setUpdateState({ phase: 'available', error: undefined, percent: undefined, speed: undefined, transferred: undefined, total: undefined })
   })
   autoUpdater.on('error', (err) => {
-    // 报错分层：界面只给短文案，完整错误链进运行日志（前端悬浮 title 也只放 message）
-    if (cancelledByUser) {
-      cancelledByUser = false
+    // 用户取消后旧下载的收尾错误 / 新下载等待旧任务收尾期间旧任务的错误：不改写当前可重试或下载中状态
+    const cancelStale = cancelledDownloadGeneration > 0 && downloadGeneration === cancelledDownloadGeneration
+    if ((updateState.phase === 'available' && cancelStale) || (updateState.phase === 'downloading' && !downloadRunning)) {
       activeDownloadToken = null
       return
     }
+    // 报错分层：界面只给短文案，完整错误链进运行日志（前端悬浮 title 也只放 message）
+    downloadRunning = false
+    activeDownloadToken = null
     console.error('[updater] 更新流程出错:', err)
     const message = err?.message || String(err)
     if (startupCheckInProgress) {
@@ -162,13 +173,14 @@ ipcMain.handle('update:open-page', () => {
 })
 
 // 应用内下载：弹窗「立即更新」发起；error 态保留 latestVersion 时允许重试（下载失败后再点立即更新）
-ipcMain.handle('update:download', async () => {
+function beginDownload() {
   if ((updateState.phase !== 'available' && updateState.phase !== 'error') || !updateState.latestVersion) {
     return { ok: false, error: '当前状态不可下载' }
   }
   const generation = ++downloadGeneration
-  activeDownloadToken = new CancellationToken()
-  cancelledByUser = false
+  const token = new CancellationToken()
+  activeDownloadToken = token
+  downloadRunning = false
   // 先同步把状态推给渲染进程，点击「立即更新」当帧即显示进度与取消入口；
   // 系统代理设置和下载启动在后台异步进行，不阻塞本次 IPC 返回。
   setUpdateState({ phase: 'downloading', error: undefined, percent: 0, speed: undefined, transferred: undefined, total: undefined })
@@ -179,23 +191,51 @@ ipcMain.handle('update:download', async () => {
       console.warn('[updater] 设置系统代理失败，将使用默认网络设置:', err?.message || err)
     }
     if (generation !== downloadGeneration) return
-    autoUpdater.downloadUpdate(activeDownloadToken).catch(() => { /* 错误已由 error 事件上报 */ })
+    // 上一次被取消的下载可能还在收尾：先等它结束，否则 downloadUpdate 会复用旧的 downloadPromise
+    if (downloadTask) {
+      try {
+        await downloadTask
+      } catch {
+        /* 旧任务错误已由 error 事件上报或取消时忽略 */
+      }
+    }
+    if (generation !== downloadGeneration || activeDownloadToken !== token) return
+    downloadRunning = true
+    const task = autoUpdater.downloadUpdate(token)
+    downloadTask = task
+    task
+      .catch(() => {
+        /* 错误已由 error 事件上报 */
+      })
+      .finally(() => {
+        if (downloadTask === task) {
+          downloadTask = null
+          downloadRunning = false
+        }
+      })
   })()
   return { ok: true }
-})
+}
 
-// 退出并安装：before-quit 会先置 quitting、停后端再交给安装器（quitting 由 main.js 管理）
-ipcMain.handle('update:cancel', () => {
+ipcMain.handle('update:download', () => beginDownload())
+
+// 取消进行中的下载：立刻恢复到可重试状态；实际取消任务异步收尾（旧事件按代次忽略）
+function cancelActiveDownload() {
   if (updateState.phase !== 'downloading' || !activeDownloadToken) {
     return { ok: false, error: '当前没有正在进行的更新下载' }
   }
   downloadGeneration += 1
-  activeDownloadToken.cancel()
-  // 下载可能尚未真正启动（正在等待系统代理配置），这里先恢复可重试状态；
-  // 已启动的下载随后还会收到 update-cancelled，重复写入同一状态即可。
+  cancelledDownloadGeneration = downloadGeneration
+  const token = activeDownloadToken
+  activeDownloadToken = null
+  downloadRunning = false
+  token.cancel()
   setUpdateState({ phase: 'available', error: undefined, percent: undefined, speed: undefined, transferred: undefined, total: undefined })
   return { ok: true }
-})
+}
+
+// 退出并安装：before-quit 会先置 quitting、停后端再交给安装器（quitting 由 main.js 管理）
+ipcMain.handle('update:cancel', () => cancelActiveDownload())
 
 ipcMain.handle('update:install', () => {
   if (updateState.phase !== 'downloaded') {
@@ -215,14 +255,8 @@ module.exports = {
     setUpdateState({ phase: 'checking', error: undefined })
     autoUpdater.checkForUpdates().catch(() => { /* 错误已由 error 事件上报 */ })
   },
-  downloadNow: () => {
-    if (updateState.phase === 'available') {
-      activeDownloadToken = new CancellationToken()
-      setUpdateState({ phase: 'downloading', error: undefined, percent: 0 })
-      autoUpdater.downloadUpdate(activeDownloadToken).catch(() => {})
-    }
-  },
+  downloadNow: () => beginDownload(),
   cancelNow: () => {
-    if (updateState.phase === 'downloading' && activeDownloadToken) activeDownloadToken.cancel()
+    cancelActiveDownload()
   },
 }

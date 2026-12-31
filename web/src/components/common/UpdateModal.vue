@@ -249,12 +249,6 @@ function quitInstall() {
   margin: 0;
 }
 
-.upd-cancel-btn {
-  flex-shrink: 0;
-  padding-top: 4px;
-  padding-bottom: 4px;
-}
-
 .upd-err {
   font-size: $font-size-sm;
   color: #fa5151;
@@ -289,6 +283,11 @@ function quitInstall() {
     color: $text-primary;
   }
 
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
   &.primary {
     color: $text-white;
     background: $primary-color;
@@ -296,6 +295,12 @@ function quitInstall() {
     &:hover {
       background: $primary-hover;
     }
+  }
+
+  &.upd-cancel-btn {
+    flex-shrink: 0;
+    padding-top: 4px;
+    padding-bottom: 4px;
   }
 }
 </style>
