@@ -7,6 +7,8 @@ let unbind: (() => void) | null = null
 
 // 弹窗关闭标记：用户 × / 稍后 关掉后不再自动弹；发现新版、下载完成询问、下载失败时重新弹出
 const dismissed = ref(false)
+const updateStarting = ref(false)
+const updateStartFailed = ref(false)
 
 if (desktop?.getUpdateState) {
   desktop
@@ -19,12 +21,33 @@ if (desktop?.getUpdateState) {
     })
   unbind = desktop.onUpdateEvent?.((s) => {
     state.value = s
+    if (s.phase !== 'available' && s.phase !== 'error') { updateStarting.value = false; updateStartFailed.value = false }
+    if (s.phase === 'available') updateStartFailed.value = false
     // 需要用户知悉的推进（发现新版 / 下载完成询问 / 下载失败）都重弹：用户上次关掉的是旧状态
     if (s.phase === 'available' || s.phase === 'downloaded' || s.phase === 'error') dismissed.value = false
   }) ?? null
 }
 
 export const updateState = state
+
+/** 点击「立即更新」后的前端即时反馈：在 IPC/主进程开始下载前就让按钮离开可点击态 */
+export { updateStarting, updateStartFailed }
+
+export function beginUpdateDownload() {
+  if (updatePhase.value !== 'available' && updatePhase.value !== 'error') return false
+  updateStarting.value = true
+  updateStartFailed.value = false
+  return true
+}
+
+export function finishUpdateDownloadStart() {
+  updateStarting.value = false
+}
+
+export function failUpdateDownloadStart() {
+  updateStarting.value = false
+  updateStartFailed.value = true
+}
 
 export const updatePhase = computed(() => state.value?.phase ?? 'idle')
 

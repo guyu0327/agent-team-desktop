@@ -5,6 +5,31 @@ const fs = require('fs')
 const net = require('net')
 const crypto = require('crypto')
 
+// 控制台输出可能因脱离终端/父进程退出而变成断管：同步写入和异步 error 事件都要兜住，
+// 否则任何模块（后端日志、electron-updater 等）往 stdout 写一行都可能弹主进程未捕获异常框。
+function isBrokenPipe(err) {
+  return !!err && (err.code === 'EPIPE' || err.code === 'EBADF')
+}
+function ignoreBrokenPipe(err) {
+  if (isBrokenPipe(err)) return
+  try { console.error(err) } catch { /* ignore secondary broken pipe */ }
+}
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on?.('error', ignoreBrokenPipe)
+  const originalWrite = stream.write.bind(stream)
+  stream.write = (chunk, ...args) => {
+    try {
+      return originalWrite(chunk, ...args)
+    } catch (err) {
+      if (isBrokenPipe(err)) return true
+      throw err
+    }
+  }
+}
+function safeConsoleWrite(stream, text) {
+  return stream.write(text)
+}
+
 // 开发模式：npm run dev，加载 Vite 开发服务器（需先 npm run dev:web，并自行启动后端 8080）
 // 桌面模式：npm start，自动拉起 resources/server 下的后端并加载 web/dist 前端构建产物
 const isDev = process.argv.includes('--dev')
@@ -171,8 +196,8 @@ async function startBackend() {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' },
   })
-  backend.stdout.on('data', (d) => process.stdout.write(`[server] ${d}`))
-  backend.stderr.on('data', (d) => process.stderr.write(`[server] ${d}`))
+  backend.stdout.on('data', (d) => safeConsoleWrite(process.stdout, `[server] ${d}`))
+  backend.stderr.on('data', (d) => safeConsoleWrite(process.stderr, `[server] ${d}`))
   backend.on('exit', (code) => {
     // 启动过程中的崩溃由 startBackend 的健康检查统一报错（启动失败弹框），不在这里重复弹
     if (!quitting && backendStarted) {

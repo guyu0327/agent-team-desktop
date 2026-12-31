@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { t } from '@/i18n'
-import type { AskRequest, Attachment, BackgroundTask, Conversation, Message, MessageQuote, OpRequest, PlanRequest, RoundStats, TodoItem, TurnState } from '@/types'
+import { showToast } from '@/composables/toast'
+import type { AskRequest, Attachment, BackgroundTask, Conversation, Message, MessageQuote, OpRequest, PlanRequest, QueuedMessage, QueuedMessageInput, RoundStats, TodoItem, TurnState } from '@/types'
 import { listBackgroundTasks } from '@/api/backgroundTask'
 import {
   addMembers,
@@ -112,6 +113,121 @@ export const useConversationStore = defineStore('conversation', () => {
   /** 保存输入区草稿：键入即同步，发送清空也走这里 */
   function setChatDraft(conversationId: string, text: string) {
     chatDraftByConv.value[conversationId] = text
+  }
+
+  /** 会话 -> 排队待发送消息（回合进行中默认排队，回合结束后自动依次发送；仅内存，重启即清） */
+  const queuedByConv = ref<Record<string, QueuedMessage[]>>({})
+  let queuedSeq = 0
+  /** 正在自动发送队列消息的会话（防重入）：新一轮结束触发的 flush 先记入 pending，当前发送收尾后再接着发 */
+  const queueFlushingConvs = new Set<string>()
+  const queueFlushPendingConvs = new Set<string>()
+
+  /** 当前会话是否有回合在运行（排队/立即插话的分界）：覆盖回复流、协作、讨论与图片生成窗口 */
+  function isRoundBusy(conversationId: string): boolean {
+    return (
+      activeSendConvs.has(conversationId) ||
+      !!typingByConv.value[conversationId] ||
+      !!pendingReplyByConv.value[conversationId] ||
+      !!activeMsgIdByConv.value[conversationId] ||
+      !!orchestratingByConv.value[conversationId] ||
+      !!discussingByConv.value[conversationId] ||
+      !!imageGenByConv.value[conversationId]
+    )
+  }
+
+  /** 追加一条排队消息（默认排队路径） */
+  function enqueueMessage(conversationId: string, input: QueuedMessageInput): QueuedMessage {
+    const item: QueuedMessage = {
+      id: `queued-${Date.now()}-${++queuedSeq}`,
+      raw: input.raw,
+      content: input.content,
+      attachments: input.attachments.map((a) => ({ ...a })),
+      quote: input.quote ? { ...input.quote } : null,
+    }
+    const list = queuedByConv.value[conversationId]
+    queuedByConv.value[conversationId] = list ? [...list, item] : [item]
+    return item
+  }
+
+  /** 移除指定排队消息并返回（重新编辑回输入框用）；不存在返回 null */
+  function removeQueuedMessage(conversationId: string, id: string): QueuedMessage | null {
+    const list = queuedByConv.value[conversationId]
+    if (!list) return null
+    const idx = list.findIndex((x) => x.id === id)
+    if (idx === -1) return null
+    const [item] = list.slice(idx, idx + 1)
+    const next = list.slice()
+    next.splice(idx, 1)
+    if (next.length === 0) delete queuedByConv.value[conversationId]
+    else queuedByConv.value[conversationId] = next
+    return item
+  }
+
+  function clearQueuedMessages(conversationId: string) {
+    delete queuedByConv.value[conversationId]
+    queueFlushPendingConvs.delete(conversationId)
+  }
+
+  /** 立即发送排队消息（现有插话语义：后端决定开新轮还是插话）；失败放回原位并抛出 */
+  async function sendQueuedNow(conversationId: string, id: string): Promise<boolean> {
+    const list = queuedByConv.value[conversationId]
+    if (!list) return false
+    const idx = list.findIndex((x) => x.id === id)
+    if (idx === -1) return false
+    const item = list[idx]
+    const next = list.slice()
+    next.splice(idx, 1)
+    if (next.length === 0) delete queuedByConv.value[conversationId]
+    else queuedByConv.value[conversationId] = next
+    try {
+      await doSend(conversationId, item.content, item.attachments, item.quote)
+      return true
+    } catch (err) {
+      const cur = queuedByConv.value[conversationId] ?? []
+      const at = Math.min(idx, cur.length)
+      queuedByConv.value[conversationId] = [...cur.slice(0, at), item, ...cur.slice(at)]
+      throw err
+    }
+  }
+
+  /** 请求在回合结束后自动发送队首消息：回合仍在进行或正在自动发送时跳过（发送收尾后由 pending 接力） */
+  function requestQueueFlush(conversationId: string) {
+    if (queueFlushingConvs.has(conversationId)) {
+      queueFlushPendingConvs.add(conversationId)
+      return
+    }
+    void flushQueued(conversationId)
+  }
+
+  async function flushQueued(conversationId: string) {
+    if (queueFlushingConvs.has(conversationId)) {
+      queueFlushPendingConvs.add(conversationId)
+      return
+    }
+    if (isRoundBusy(conversationId)) return
+    const list = queuedByConv.value[conversationId]
+    if (!list || list.length === 0) return
+    const item = list[0]
+    const next = list.slice(1)
+    if (next.length === 0) delete queuedByConv.value[conversationId]
+    else queuedByConv.value[conversationId] = next
+    queueFlushingConvs.add(conversationId)
+    let failed = false
+    try {
+      await doSend(conversationId, item.content, item.attachments, item.quote)
+    } catch (err) {
+      failed = true
+      // 发送失败放回队首，不自动重试（避免失败循环），由用户重新编辑或点立即发送重试
+      queuedByConv.value[conversationId] = [item, ...(queuedByConv.value[conversationId] ?? [])]
+      showToast(err instanceof Error ? err.message : t('chat.sendFailed'))
+    } finally {
+      queueFlushingConvs.delete(conversationId)
+    }
+    if (!failed && queueFlushPendingConvs.delete(conversationId)) {
+      void flushQueued(conversationId)
+    } else {
+      queueFlushPendingConvs.delete(conversationId)
+    }
   }
 
   /** 拉取会话的后台任务列表（胶囊挂载/事件/轮询共用）；失败静默——胶囊还在就靠下一轮再试 */
@@ -438,8 +554,8 @@ export const useConversationStore = defineStore('conversation', () => {
   function sendMessage(content: string, attachments: Attachment[] = [], quote?: MessageQuote | null): Promise<void> {
     const conversationId = activeId.value
     if (!conversationId) return Promise.resolve()
-    // 插话语义：回复进行中也立即发送，后端决定开新轮还是插话（原 sendQueue 静默排队已删——
-    // 排队消息会在上一轮结束/终止后才突然冒出来，且只存在内存里、关窗即丢）
+    // 立即发送（新回合或插话）：回合进行中的默认排队由 ChatView enqueueMessage 走排队区，
+    // 排队项自动发送 / 点箭头立即插话都复用 doSend 的现有提交链路
     return doSend(conversationId, content, attachments, quote)
   }
 
@@ -703,6 +819,8 @@ export const useConversationStore = defineStore('conversation', () => {
       if (state.needsResync && activeId.value === conversationId) {
         openMessages(conversationId).catch(() => {})
       }
+      // 本轮正式收尾：自动发送队首排队消息（协作/讨论/定时任务触发的回合同样适用）
+      requestQueueFlush(conversationId)
     }
     return { handlers, finish }
   }
@@ -896,6 +1014,7 @@ export const useConversationStore = defineStore('conversation', () => {
     messagesMap.value[conversationId] = []
     hasOlderMap.value[conversationId] = false
     delete opRequestsByConv.value[conversationId]
+    clearQueuedMessages(conversationId)
     const conv = findConv(conversationId)
     if (conv) {
       conv.lastMessage = ''
@@ -910,6 +1029,7 @@ export const useConversationStore = defineStore('conversation', () => {
     delete messagesMap.value[conversationId]
     delete hasOlderMap.value[conversationId]
     delete opRequestsByConv.value[conversationId]
+    clearQueuedMessages(conversationId)
     if (activeId.value === conversationId) activeId.value = null
   }
 
@@ -950,7 +1070,8 @@ export const useConversationStore = defineStore('conversation', () => {
     if (res.deleted) {
       conversations.value = conversations.value.filter((c) => c.id !== conversationId)
       delete messagesMap.value[conversationId]
-    delete hasOlderMap.value[conversationId]
+      delete hasOlderMap.value[conversationId]
+      clearQueuedMessages(conversationId)
       if (activeId.value === conversationId) activeId.value = null
     } else {
       await loadConversations()
@@ -988,6 +1109,7 @@ export const useConversationStore = defineStore('conversation', () => {
     delete messagesMap.value[conversationId]
     delete hasOlderMap.value[conversationId]
     delete opRequestsByConv.value[conversationId]
+    clearQueuedMessages(conversationId)
     if (activeId.value === conversationId) activeId.value = null
   }
 
@@ -1024,6 +1146,12 @@ export const useConversationStore = defineStore('conversation', () => {
     releaseWatch,
     chatDraftByConv,
     setChatDraft,
+    queuedByConv,
+    isRoundBusy,
+    enqueueMessage,
+    removeQueuedMessage,
+    clearQueuedMessages,
+    sendQueuedNow,
     imageGenByConv,
     isGeneratingImage,
     webActivityByConv,

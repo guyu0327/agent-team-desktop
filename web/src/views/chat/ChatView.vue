@@ -11,7 +11,7 @@ import { forkConversation, listCommands, stopOrchestration } from '@/api/convers
 import { fetchEffortCapability, type EffortCapability } from '@/api/modelPreset'
 import { getWechatStatus, updateWechatSettings, type WechatStatus } from '@/api/wechat'
 import { getQqStatus, updateQqSettings, type QqStatus } from '@/api/qq'
-import type { Agent, AskRequest, Attachment, CustomCommand, Message, MessageQuote, OpRequest } from '@/types'
+import type { Agent, AskRequest, Attachment, CustomCommand, Message, MessageQuote, OpRequest, QueuedMessage } from '@/types'
 import MessageBubble from '@/components/common/MessageBubble.vue'
 import AskCard from '@/components/common/AskCard.vue'
 import PlanCard from '@/components/common/PlanCard.vue'
@@ -66,6 +66,24 @@ const showMembers = ref(false)
 const showFileGrants = ref(false)
 const showToolGrants = ref(false)
 const pendingAttachments = ref<Attachment[]>([])
+const queueListRef = ref<HTMLElement>()
+
+/** 当前会话的排队消息（回合进行中默认排队，输入框上方展示，最多三条一页滚动） */
+const queuedMessages = computed(() => conversationStore.queuedByConv[props.id] ?? [])
+
+function queuedText(q: QueuedMessage): string {
+  if (q.raw) return q.raw
+  const names = q.attachments.map((a) => a.name).join('、')
+  return names || t('chat.quoteFile')
+}
+
+function queuedTitle(q: QueuedMessage): string {
+  const parts: string[] = []
+  if (q.raw) parts.push(q.raw)
+  if (q.attachments.length > 0) parts.push(q.attachments.map((a) => a.name).join('、'))
+  if (q.quote) parts.push(t('chat.quoteOf', { name: q.quote.senderName ?? t('chat.replySelf') }) + '：' + q.quote.content)
+  return parts.join('\n') || t('chat.quoteFile')
+}
 
 // 自定义斜杠命令：输入框以 / 开头且尚未进入参数时弹出候选，选择后填 /name ，发送时展开模板
 const customCommands = ref<CustomCommand[]>([])
@@ -658,7 +676,7 @@ watch(
 )
 
 const inputPlaceholder = computed(() => {
-  // 回复/讨论进行中：发送即插话（当前成员说完生效）——发送按钮此时是停止键，靠提示告知键盘入口
+  // 回合进行中：Enter 默认排队，本轮结束后自动发送（立即插话走排队条目的箭头按钮）
   if (conversationStore.isTyping(props.id)) {
     return t('chat.phInterject')
   }
@@ -1146,12 +1164,53 @@ async function handleSend() {
   quote.value = null
   slashDismissedText.value = null
   forceScrollToBottom()
+  // 回合进行中默认排队：等本轮结束自动发送；重新编辑或立即插话在排队条目的按钮上
+  if (conversationStore.isRoundBusy(props.id)) {
+    conversationStore.enqueueMessage(props.id, { raw, content, attachments, quote: quoteSnapshot })
+    nextTick(() => {
+      if (queueListRef.value) queueListRef.value.scrollTop = queueListRef.value.scrollHeight
+    })
+    return
+  }
   try {
     await conversationStore.sendMessage(content, attachments, quoteSnapshot)
   } catch (err) {
     draft.value = raw
     pendingAttachments.value = attachments
     quote.value = quoteSnapshot
+    alertAction(err instanceof Error ? err.message : t('chat.sendFailed'))
+  }
+}
+
+/** 重新编辑排队消息：移出队列并回填输入框（保留附件与引用） */
+function editQueued(q: QueuedMessage) {
+  const item = conversationStore.removeQueuedMessage(props.id, q.id)
+  if (!item) return
+  if (item.raw) {
+    draft.value = draft.value.trim() ? `${draft.value.replace(/\s+$/, '')}\n${item.raw}` : item.raw
+  }
+  if (item.attachments.length > 0) {
+    const merged = item.attachments.filter((a) => !pendingAttachments.value.some((p) => p.path === a.path))
+    pendingAttachments.value = [...pendingAttachments.value, ...merged]
+  }
+  if (!quote.value && item.quote) quote.value = item.quote
+  mention.value = null
+  slashDismissedText.value = null
+  nextTick(() => {
+    const el = inputRef.value
+    el?.focus()
+    const len = draft.value.length
+    el?.setSelectionRange(len, len)
+    syncMention()
+  })
+}
+
+/** 立即发送排队消息（插话语义）：从队列移出并按现有立即发送逻辑提交 */
+async function sendQueuedNow(q: QueuedMessage) {
+  try {
+    const sent = await conversationStore.sendQueuedNow(props.id, q.id)
+    if (sent) forceScrollToBottom()
+  } catch (err) {
     alertAction(err instanceof Error ? err.message : t('chat.sendFailed'))
   }
 }
@@ -1668,6 +1727,38 @@ function onKeydown(e: KeyboardEvent) {
         :plan="p"
         @decide="(requestId, decision) => answerPlan(requestId, decision)"
       />
+    </div>
+
+    <!-- 排队消息：回合进行中默认排队，区域在输入框上方，滚动区一页最多三条 -->
+    <div v-if="!isChannelConv && queuedMessages.length > 0" class="queue-wrap">
+      <div class="queue-panel">
+        <div class="queue-head" :title="t('chat.queueTip')">
+          <span>{{ t('chat.queueTitle', { n: queuedMessages.length }) }}</span>
+        </div>
+        <div ref="queueListRef" class="queue-list">
+          <div v-for="q in queuedMessages" :key="q.id" class="queue-row">
+            <span class="queue-text" :title="queuedTitle(q)">{{ queuedText(q) }}</span>
+            <span v-if="q.attachments.length > 0" class="queue-att" :title="q.attachments.map((a) => a.name).join('、')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8.5-8.5" />
+              </svg>
+              <span>{{ q.attachments.length }}</span>
+            </span>
+            <button type="button" class="queue-btn edit" :title="t('chat.queueEdit')" @click="editQueued(q)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z" />
+                <path d="M13.5 6.5l3 3" />
+              </svg>
+            </button>
+            <button type="button" class="queue-btn forward" :title="t('chat.queueSendNow')" @click="sendQueuedNow(q)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h13" />
+                <path d="M13 6l6 6-6 6" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <footer v-if="!isChannelConv" ref="inputAreaRef" class="input-area" :class="{ dragging: isDragging, resizing }"
@@ -2969,6 +3060,116 @@ function onKeydown(e: KeyboardEvent) {
 
   &.active .slash-cmd {
     color: $primary-color;
+  }
+}
+
+/* 排队消息区：输入框上方独立一条（不占输入区固定高度），滚动区一页最多三条（每行 36px + 4px 间距） */
+.queue-wrap {
+  flex-shrink: 0;
+  padding: $spacing-sm $spacing-lg 0;
+  border-top: 1px solid $border-color;
+}
+
+.queue-wrap + .input-area {
+  border-top: none;
+}
+.queue-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid $border-color;
+  border-radius: $radius-md;
+  background: $bg-input;
+
+  .queue-head {
+    display: flex;
+    align-items: center;
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+    padding: 0 2px;
+    line-height: 16px;
+    user-select: none;
+  }
+
+  .queue-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 116px; // 36 * 3 + 4 * 2：一页正好三条，超出内部滚动
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .queue-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    height: 36px;
+    padding: 0 4px 0 10px;
+    border-radius: $radius-sm;
+    background: $bg-panel;
+    border: 1px solid $border-color;
+    transition: border-color $transition-fast;
+
+    &:hover {
+      border-color: rgba(var(--c-primary-rgb), 0.35);
+    }
+  }
+
+  .queue-text {
+    flex: 1;
+    min-width: 0;
+    font-size: $font-size-sm;
+    color: $text-primary;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .queue-att {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    color: $text-tertiary;
+    font-size: $font-size-xs;
+
+    svg {
+      width: 13px;
+      height: 13px;
+    }
+  }
+
+  .queue-btn {
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: $text-secondary;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: color $transition-fast, background $transition-fast;
+
+    svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    &:hover {
+      color: $primary-color;
+      background: rgba(var(--c-primary-rgb), 0.08);
+    }
+
+    &.forward:hover {
+      color: $primary-color;
+      background: rgba(var(--c-primary-rgb), 0.14);
+    }
   }
 }
 

@@ -263,6 +263,20 @@ export interface MessageQuote {
   content: string
 }
 
+/** 排队待发送的消息（智能体回合进行中默认排队，回合结束后自动发送） */
+export interface QueuedMessageInput {
+  /** 用户输入原文：重新编辑时回填输入框 */
+  raw: string
+  /** 展开自定义命令后的实际发送内容 */
+  content: string
+  attachments: Attachment[]
+  quote?: MessageQuote | null
+}
+
+export interface QueuedMessage extends QueuedMessageInput {
+  id: string
+}
+
 /** 任务计划确认卡：编排者 submit_plan 提交，用户批准/取消后协作才推进 */
 export interface PlanRequest {
   requestId: string

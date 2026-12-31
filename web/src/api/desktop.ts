@@ -5,7 +5,7 @@ export interface UpdateState {
   phase: 'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'downloaded' | 'error'
   currentVersion?: string
   latestVersion?: string
-  /** 更新内容（releaseNotes，markdown 文本；可能含多版本段） */
+  /** 更新内容（与 GitHub Release 正文同源的 markdown 文本） */
   notes?: string
   percent?: number
   speed?: number
@@ -49,6 +49,7 @@ export interface DesktopBridge {
   checkForUpdate?: () => Promise<{ ok: boolean; error?: string }>
   openUpdatePage?: () => Promise<{ ok: boolean }>
   downloadUpdate?: () => Promise<{ ok: boolean; error?: string }>
+  cancelUpdate?: () => Promise<{ ok: boolean; error?: string }>
   installUpdate?: () => Promise<{ ok: boolean; error?: string }>
   getUpdateState?: () => Promise<UpdateState>
   /** 订阅主进程状态推送，返回解绑函数 */

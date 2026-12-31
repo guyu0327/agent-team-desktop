@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { desktop } from '@/api/desktop'
-import { showUpdateModal, updateState, dismissUpdateModal, updatePhase } from '@/composables/updates'
+import { showUpdateModal, updateState, dismissUpdateModal, updatePhase, updateStarting, updateStartFailed, beginUpdateDownload, finishUpdateDownloadStart, failUpdateDownloadStart } from '@/composables/updates'
 import { t } from '@/i18n'
 import { renderMarkdown } from '@/utils/markdown'
 
-// 全局更新弹窗：启动自动检查或设置页红标签打开。正文为本次发布更新内容（latest.yml releaseNotes）。
+// 全局更新弹窗：启动自动检查或设置页红标签打开。正文为本次发布更新内容（与 GitHub Release 正文同源）。
 // 「前往下载页」不关窗（手动下载兜底路径随时可用）；「立即更新」应用内下载，完成后询问是否关闭并安装
 const notesHtml = computed(() => {
   const n = updateState.value?.notes
@@ -24,7 +24,17 @@ function openPage() {
 }
 
 function updateNow() {
-  desktop?.downloadUpdate?.()
+  if (!beginUpdateDownload()) return
+  Promise.resolve(desktop?.downloadUpdate?.())
+    .then((result) => {
+      if (result && !result.ok) failUpdateDownloadStart()
+      else finishUpdateDownloadStart()
+    })
+    .catch(() => failUpdateDownloadStart())
+}
+
+function cancelDownload() {
+  desktop?.cancelUpdate?.()
 }
 
 function quitInstall() {
@@ -49,9 +59,12 @@ function quitInstall() {
         <div class="upd-progress">
           <div class="upd-progress-bar" :style="{ width: `${percent}%` }" />
         </div>
-        <p class="upd-hint" :title="fmtSpeed(updateState?.speed)">
-          {{ t('settings.downloading', { p: percent }) }}
-        </p>
+        <div class="upd-download-row">
+          <p class="upd-hint" :title="fmtSpeed(updateState?.speed)">
+            {{ t('settings.downloading', { p: percent }) }}
+          </p>
+          <button class="upd-btn upd-cancel-btn" @click="cancelDownload">{{ t('updates.cancelDownload') }}</button>
+        </div>
       </template>
       <p v-else-if="updatePhase === 'error'" class="upd-err" :title="updateState?.error">
         {{ t('updates.downloadFailed') }}
@@ -64,8 +77,11 @@ function quitInstall() {
       </div>
       <div v-else-if="updatePhase === 'available' || updatePhase === 'error'" class="upd-actions">
         <button class="upd-btn" @click="openPage">{{ t('settings.gotoDownloadPage') }}</button>
-        <button class="upd-btn primary" @click="updateNow">{{ t('updates.updateNow') }}</button>
+        <button class="upd-btn primary" :disabled="updateStarting" @click="updateNow">
+          {{ updateStarting ? t('updates.startingDownload') : t('updates.updateNow') }}
+        </button>
       </div>
+      <p v-if="updateStartFailed" class="upd-err">{{ t('updates.startFailed') }}</p>
     </div>
   </div>
 </template>
@@ -86,6 +102,8 @@ function quitInstall() {
   width: 480px;
   max-width: calc(100vw - 48px);
   max-height: 70vh;
+  min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: $bg-panel;
@@ -132,6 +150,10 @@ function quitInstall() {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   font-size: $font-size-sm;
   color: $text-secondary;
   line-height: 1.7;
@@ -159,10 +181,12 @@ function quitInstall() {
 
   :deep(li) {
     margin: 4px 0;
+    min-width: 0;
   }
 
   :deep(p) {
     margin: $spacing-xs 0;
+    min-width: 0;
   }
 
   :deep(code) {
@@ -170,6 +194,23 @@ function quitInstall() {
     background: $bg-input;
     border-radius: $radius-sm;
     padding: 1px 5px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  :deep(pre) {
+    margin: $spacing-xs 0;
+    padding: $spacing-sm;
+    max-width: 100%;
+    overflow-x: hidden;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: $bg-input;
+    border-radius: $radius-sm;
+  }
+
+  :deep(a) {
+    overflow-wrap: anywhere;
   }
 }
 
@@ -193,10 +234,25 @@ function quitInstall() {
   transition: width 0.3s ease;
 }
 
+.upd-download-row {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  margin-top: $spacing-xs;
+}
+
 .upd-hint {
+  flex: 1;
+  min-width: 0;
   font-size: $font-size-sm;
   color: $text-tertiary;
-  margin-top: $spacing-xs;
+  margin: 0;
+}
+
+.upd-cancel-btn {
+  flex-shrink: 0;
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 
 .upd-err {

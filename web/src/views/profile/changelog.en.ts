@@ -15,6 +15,13 @@ export const ENTRIES_EN: {
     date: '2026-12-31',
     entries: [
       {
+        date: '2026-12-31',
+        items: [
+          'App update experience: the update dialog no longer scrolls horizontally and wraps long paths and code; update notes now match the GitHub Release body instead of showing the dated changelog; downloads can be cancelled and return to a retryable state, the Update now button reacts immediately before the download starts, and update downloads follow the system proxy by default.',
+          'Queued sending and immediate interjection: messages sent while an agent round is running now queue by default in a panel above the input box and are sent automatically one by one after the current round ends; multiple messages can be queued with three visible rows per scroll page. Each queued message has an edit button that removes it from the queue and restores it to the input box (keeping attachments and quotes), and a forward-arrow button that sends it immediately using the existing interjection flow (persisted and shown at once; after the current member finishes the reply in progress, the interjection becomes the new trigger); the input placeholder now says Enter queues.',
+        ],
+      },
+      {
         date: '2026-12-30',
         items: [
           'Fixed Markdown image rendering: ![](local image path) is no longer broken into plain text or a broken image — path placeholder protection now skips Markdown image/link destination ranges so destinations are parsed by Markdown itself (local images still render inline via /api/fs/content); plain body paths only protect the actual path and keep brackets, quotes and trailing punctuation in place, no longer swallowing the closing parenthesis of image syntax.',

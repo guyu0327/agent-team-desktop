@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('agentTeam', {
   checkForUpdate: () => ipcRenderer.invoke('update:check'),
   openUpdatePage: () => ipcRenderer.invoke('update:open-page'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  cancelUpdate: () => ipcRenderer.invoke('update:cancel'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   getUpdateState: () => ipcRenderer.invoke('update:state'),
   onUpdateEvent: (cb) => {
