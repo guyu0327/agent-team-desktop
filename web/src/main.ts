@@ -10,6 +10,7 @@ import { APP_NAME, APP_VERSION } from './constants/app'
 import './styles/global.scss'
 import { desktop } from './api/desktop'
 import { applyLang, applyTheme, currentLang, currentTheme } from './composables/appearance'
+import { initPanelWidth } from './composables/panelResize'
 
 // macOS 桌面壳：在根元素标记平台类，供顶部区域拖拽移动窗口等平台样式使用
 if (desktop?.platform === 'darwin') document.documentElement.classList.add('mac')
@@ -18,6 +19,8 @@ if (desktop?.platform === 'darwin') document.documentElement.classList.add('mac'
 applyTheme(currentTheme())
 document.documentElement.lang = currentLang() === 'en' ? 'en' : 'zh-CN'
 applyLang(currentLang())
+// 左侧列表栏：应用上次拖拽宽度（双击手柄还原默认）
+initPanelWidth()
 
 document.title = `${APP_NAME} v${APP_VERSION}`
 

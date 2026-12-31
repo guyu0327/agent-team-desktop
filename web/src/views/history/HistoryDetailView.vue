@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { Agent, Conversation, Message } from '@/types'
-import { forkConversation, getRoundStats, listMessages, markRead, regenerateConversationTitle, renameConversation } from '@/api/conversation'
+import { clearTodos, forkConversation, getRoundStats, listMessages, listTodos, markRead, regenerateConversationTitle, renameConversation } from '@/api/conversation'
 import { getQqStatus, type QqStatus } from '@/api/qq'
 import { restoreArchivedTask } from '@/api/tasks'
 import { useHistoryStore } from '@/stores/history'
@@ -14,11 +14,12 @@ import { showToast } from '@/composables/toast'
 import { useQuestionNav } from '@/composables/questionNav'
 import MessageBubble from '@/components/common/MessageBubble.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
+import TodoListBar from '@/components/common/TodoListBar.vue'
 import { copyImage, copyText } from '@/utils/clipboard'
-import { isBgWakeNote } from '@/utils/messages'
+import { isHiddenUserNote } from '@/utils/messages'
 import { formatDividerTime } from '@/utils/time'
 import { formatRoundStats } from '@/utils/roundStats'
-import type { RoundStats } from '@/types'
+import type { RoundStats, TodoItem } from '@/types'
 import { exportConversation } from '@/utils/chatExport'
 import { channelConversation } from '@/utils/conversationName'
 import { QQ_AVATAR } from '@/constants/channelAvatars'
@@ -41,6 +42,8 @@ const loadingMore = ref(false)
 const restoring = ref(false)
 /** 回合统计（按本轮最后一条消息 id 索引，消息下浅色一行展示） */
 const statsByMsgId = ref<Record<string, RoundStats>>({})
+/** 任务清单（归档时随会话保留，仅供回看） */
+const todos = ref<TodoItem[]>([])
 
 const conv = computed<Conversation | undefined>(() => historyStore.archived.find((c) => c.id === props.id))
 
@@ -82,13 +85,20 @@ function isTaskTrigger(m: Message): boolean {
 async function load() {
   try {
     const page = await listMessages(props.id, undefined, PAGE_SIZE)
-    messages.value = page.list.filter((m) => !isTaskTrigger(m) && !isBgWakeNote(m))
+    messages.value = page.list.filter((m) => !isTaskTrigger(m) && !isHiddenUserNote(m))
     hasMore.value = page.hasMore
   } catch {
     messages.value = []
     hasMore.value = false
   }
   loadRoundStats()
+  listTodos(props.id)
+    .then((list) => {
+      todos.value = list
+    })
+    .catch(() => {
+      todos.value = []
+    })
   // 历史详情同样算「已读」：打开即清掉该归档会话的未读红点（此前查看不清，未读永远去不掉）
   markRead(props.id)
     .then(() => {
@@ -96,6 +106,15 @@ async function load() {
       if (item) item.unreadCount = 0
     })
     .catch(() => {})
+}
+
+async function handleClearTodos() {
+  try {
+    await clearTodos(props.id)
+    todos.value = []
+  } catch (e) {
+    alertAction(e instanceof Error ? e.message : t('todo.clearFailed'))
+  }
 }
 
 /** 回合统计按 lastMessageId 挂到对应轮次末尾（done 时最后一条消息），失败静默 */
@@ -124,7 +143,7 @@ async function loadMore() {
     // 整页重叠时回退一毫秒继续向后翻，直到有新增或翻完（否则边界卡死永远拿不到那几条）
     while (true) {
       const page = await listMessages(props.id, before, PAGE_SIZE)
-      const fresh = page.list.filter((m) => !isTaskTrigger(m) && !isBgWakeNote(m) && !existing.has(m.id))
+      const fresh = page.list.filter((m) => !isTaskTrigger(m) && !isHiddenUserNote(m) && !existing.has(m.id))
       messages.value = [...fresh, ...messages.value]
       hasMore.value = page.hasMore
       if (fresh.length > 0 || !page.hasMore || page.list.length === 0) return
@@ -420,6 +439,8 @@ async function onMsgCtxSelect(key: string) {
         </svg>
       </button>
     </header>
+
+    <TodoListBar v-if="todos.length" :todos="todos" @clear="handleClearTodos" />
 
     <div class="list-wrap">
       <div ref="listRef" class="message-list" @scroll="navOnScroll">

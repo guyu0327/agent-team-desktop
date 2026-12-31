@@ -8,6 +8,7 @@ import { useSkillStore } from '@/stores/skill'
 import { autoFillAgent } from '@/api/agent'
 import { confirmAction } from '@/composables/confirm'
 import Avatar from '@/components/common/Avatar.vue'
+import TreeModelSelect from '@/components/common/TreeModelSelect.vue'
 import { AVATAR_PALETTE, encodeAvatar, hashColor, parseAvatar } from '@/utils/avatar'
 import { isChatProtocol } from '@/utils/preset'
 import { t } from '@/i18n'
@@ -47,6 +48,7 @@ const form = reactive<AgentDraft>({
   groupName: '',
   description: '',
   presetId: '',
+  modelName: '',
   imagePresetId: '',
   systemPrompt: '',
   temperature: 0.7,
@@ -63,6 +65,7 @@ function syncForm() {
   form.groupName = e?.groupName ?? ''
   form.description = e?.description ?? ''
   form.presetId = e?.presetId ?? ''
+  form.modelName = e?.modelName ?? ''
   form.imagePresetId = e?.imagePresetId ?? ''
   form.systemPrompt = e?.systemPrompt ?? ''
   form.temperature = e?.temperature ?? 0.7
@@ -196,11 +199,6 @@ const chatPresets = computed(() => presetStore.presets.filter((p) => isChatProto
 
 const AUTO_MODEL_KEY = 'agent-autofill-model'
 
-// 名称为主、备注括注，下拉里同名预设靠备注区分
-function presetLabel(p: { name: string; remark: string }) {
-  return p.remark ? `${p.name}（${p.remark}）` : p.name
-}
-
 function imagePresetLabel(p: { name: string; remark: string; protocol: string }) {
   const proto = protocolLabel(p.protocol)
   return p.remark ? `${p.name}（${p.remark} · ${proto}）` : `${p.name}（${proto}）`
@@ -208,6 +206,7 @@ function imagePresetLabel(p: { name: string; remark: string; protocol: string })
 
 const autoPrompt = ref('')
 const autoPresetId = ref('')
+const autoModelName = ref('')
 const autoLoading = ref(false)
 const autoError = ref('')
 
@@ -223,6 +222,7 @@ watch(
     }
     autoPresetId.value =
       saved && list.some((p) => p.id === saved) ? saved : (list[0]?.id ?? '')
+    autoModelName.value = ''
   },
   { immediate: true },
 )
@@ -242,7 +242,7 @@ async function autoFill() {
   autoLoading.value = true
   autoError.value = ''
   try {
-    const draft = await autoFillAgent(autoPrompt.value.trim(), autoPresetId.value)
+    const draft = await autoFillAgent(autoPrompt.value.trim(), autoPresetId.value, autoModelName.value || undefined)
     form.name = draft.name
     form.groupName = draft.groupName
     form.description = draft.description
@@ -308,10 +308,15 @@ function cancel() {
           @keydown.enter.prevent="autoFill"
         />
         <div class="autofill-row">
-          <select v-model="autoPresetId" class="input" :disabled="chatPresets.length === 0">
-            <option value="" disabled>{{ t('agentForm.autoModel') }}</option>
-            <option v-for="p in chatPresets" :key="p.id" :value="p.id">{{ presetLabel(p) }}</option>
-          </select>
+          <TreeModelSelect
+            :presets="chatPresets"
+            :preset-id="autoPresetId"
+            :model-name="autoModelName"
+            :placeholder="t('agentForm.autoModel')"
+            :disabled="chatPresets.length === 0"
+            @update:preset-id="autoPresetId = $event"
+            @update:model-name="autoModelName = $event"
+          />
           <button
             type="button"
             class="btn primary autofill-btn"
@@ -411,12 +416,15 @@ function cancel() {
 
       <div class="field">
         <label class="label required">{{ t('contact.presetLabel') }}</label>
-        <select v-model="form.presetId" class="input" :disabled="presetOptions.length === 0">
-          <option value="" disabled>{{ presetOptions.length === 0 ? t('agentForm.noPresets') : t('agentForm.pickPreset') }}</option>
-          <option v-for="p in presetOptions" :key="p.id" :value="p.id">
-            {{ presetLabel(p) }}
-          </option>
-        </select>
+        <TreeModelSelect
+          :presets="presetOptions"
+          :preset-id="form.presetId"
+          :model-name="form.modelName"
+          :placeholder="presetOptions.length === 0 ? t('agentForm.noPresets') : t('agentForm.pickPreset')"
+          :disabled="presetOptions.length === 0"
+          @update:preset-id="form.presetId = $event"
+          @update:model-name="form.modelName = $event"
+        />
         <p v-if="presetOptions.length === 0" class="preset-empty">
           {{ t('agentForm.noPresetYet') }}
           <router-link to="/models/add" class="link">{{ t('agentForm.goModels') }}</router-link>

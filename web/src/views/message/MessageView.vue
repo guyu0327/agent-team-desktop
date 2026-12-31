@@ -10,6 +10,7 @@ import { exportConversation } from '@/utils/chatExport'
 import { channelConversation } from '@/utils/conversationName'
 import { t } from '@/i18n'
 import SearchBar from '@/components/common/SearchBar.vue'
+import PanelResize from '@/components/common/PanelResize.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import ConversationItem from './components/ConversationItem.vue'
 import GroupChatModal from './components/GroupChatModal.vue'
@@ -215,6 +216,7 @@ const activeId = computed(() => (route.name === 'Chat' ? (route.params.id as str
         />
       </div>
     </aside>
+    <PanelResize />
     <section class="content-area">
       <router-view />
     </section>

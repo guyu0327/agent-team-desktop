@@ -13,6 +13,8 @@ export interface Agent {
   groupName: string
   description: string
   presetId: string
+  /** 智能体级选中的具体模型（属于 presetId 的模型列表）；空 = 跟随预设默认模型 */
+  modelName?: string
   /** 可选绑定的图像预设（文生图类），绑定的智能体才有 generate_image 生图工具 */
   imagePresetId: string
   systemPrompt: string
@@ -39,6 +41,15 @@ export interface AgentMemory {
   id: string
   content: string
   createdAt: number
+  /** 置顶记忆每轮全量注入 */
+  pinned: boolean
+  /** 重要度 1-5（默认 3） */
+  importance: number
+  lastUsedAt: number | null
+  hitCount: number
+  expiresAt: number | null
+  sourceConversationId: string | null
+  updatedAt: number | null
 }
 
 /** 技能列表项 */
@@ -199,6 +210,8 @@ export interface ToolActivityItem {
   target?: string
   /** 可打开的本地路径（文件/目录类工具才有）：点击用系统默认方式打开 */
   openPath?: string
+  /** read_file 条目专属：读取行区间（1 起始闭区间，如 "12-34"），前端展示在文件名行尾 */
+  lineRange?: string
   /** 失败原因文本（框架返回的错误详情，如 Tool not found / 路径越界），成功时无 */
   errorText?: string
   /** 审批官条目（tool=smart_review）专属：裁决理由（放行原因 / 拒绝原因 / 转交用户的说明） */
@@ -273,6 +286,63 @@ export interface RoundStats {  /** 本轮最后落库的消息 id（历史详情
   /** 参与回复的智能体名（多应答者群聊），服务端已用「、」连接 */
   responders: string
   endReason: 'done' | 'stopped' | 'error'
+}
+
+/** 会话任务清单条目（update_todo 工具写入；done 用于进度展示，owner 可空） */
+export interface TodoItem {
+  id: string
+  text: string
+  status: 'pending' | 'in_progress' | 'done' | string
+  ownerAgentId?: string | null
+  ownerName?: string | null
+}
+
+/** 自定义斜杠命令（全局 ~/.agents/commands 与项目 .agents/commands，同名项目覆盖全局） */
+export interface CustomCommand {
+  name: string
+  description: string
+  argumentHint: string
+  content: string
+  source: 'global' | 'project' | string
+  path: string
+}
+
+/** 回合状态（最新回合）：应用退出/重启导致未正常收尾时 interrupted=true，前端据此提供「继续」入口 */
+export interface TurnJournalItem {
+  tool: string
+  target?: string | null
+  execState: 'started' | 'completed' | 'failed' | 'denied' | 'interrupted' | string
+  approvalState: 'none' | 'pending' | 'approved' | 'denied' | 'timeout' | 'auto' | string
+  resultText?: string
+}
+
+export interface TurnStateTodo {
+  id: string
+  text: string
+  status: string
+  ownerName?: string
+}
+
+/** 中断回合可沿用的已批准计划（后端 /turn-state 返回；关联项目群已删除或计划已作废时不返回） */
+export interface ResumablePlan {
+  id: string
+  plan: string
+  status: string
+  planCompleted: boolean
+  groupId?: string | null
+  todos?: TurnStateTodo[]
+}
+
+export interface TurnState {
+  interrupted: boolean
+  turnId?: string
+  status?: string
+  triggerSource?: string
+  startedAt?: number
+  endedAt?: number
+  errorText?: string
+  journal?: TurnJournalItem[]
+  resumablePlan?: ResumablePlan
 }
 
 /** 定时任务：到点向绑定会话发合成用户消息触发智能体回复 */
@@ -355,7 +425,7 @@ export type ModelPresetProtocol =
 /** 模型预设：apiKey 永不返回，仅回传 hasKey 状态；一条预设 = 一个供应商连接 + 有序模型列表 */
 export interface ModelPreset {
   id: string
-  /** 预设显示名（供应商名/地址域名），不参与调用 */
+  /** 预设显示名（供应商名），不参与调用 */
   name: string
   protocol: ModelPresetProtocol
   baseUrl: string
@@ -367,9 +437,13 @@ export interface ModelPreset {
   remark: string
   /** 推理强度：空串不发送该参数，部分服务商需显式 low/medium/high 开启思考 */
   reasoningEffort: string
+  /** 模型列表地址覆盖（可选），空则按协议自动推导 */
+  modelsUrl: string
+  /** 对话接口路径覆盖（可选，OpenAI 兼容高级项）：相对路径或完整 http(s) 地址 */
+  endpointPath: string
 }
 
-/** 编辑时 apiKey 留空表示保持不变；name 为显示名（前端自动推导），可空 */
+/** 编辑时 apiKey 留空表示保持不变；name 为显示名（供应商页签自动取供应商名，自定义页签必填），可空仅兼容旧数据 */
 export interface ModelPresetDraft {
   name: string
   protocol: ModelPresetProtocol
@@ -379,6 +453,8 @@ export interface ModelPresetDraft {
   defaultModel: string
   remark: string
   reasoningEffort: string
+  modelsUrl: string
+  endpointPath: string
 }
 
 /** MCP 服务器接入配置；env/headers 为敏感项，仅回传是否已配置 */
@@ -512,8 +588,12 @@ export interface BuiltinAgent {
   /** 头像标记（builtin = 统一齿轮+对话气泡图形） */
   avatar: string
   temperature: number
-  /** 当前指定的模型；空 = 未指定（自动，跟随会话模型） */
+  /** 当前指定的运营商（预设）；空 = 未指定（自动，跟随会话模型） */
   pinnedPresetId: string
+  /** 当前指定的具体模型；空 = 跟随该预设的默认模型 */
+  pinnedModelName?: string
+  /** 该预设可选的模型列表（详情页树形选择用） */
+  pinnedModels?: string[]
   presetName: string
   /** 仅工具审批器携带：新会话默认开启智能审批的全局开关；其余角色为 null */
   defaultReviewEnabled?: boolean | null

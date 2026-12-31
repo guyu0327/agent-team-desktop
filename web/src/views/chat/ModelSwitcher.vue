@@ -14,6 +14,8 @@ import type { EffortCapability } from '@/api/modelPreset'
 const props = defineProps<{
   /** 可选模型列表（智能体预设的模型列表） */
   models: string[]
+  /** 当前智能体绑定的运营商名称（弹层列表顶部展示） */
+  presetName?: string
   /** 预设默认模型（列表内标记「默认」；也是未点选时的生效值） */
   defaultModel: string
   /** 当前生效模型：会话点选项（在列表内）或预设默认 */
@@ -29,6 +31,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ select: [model: string]; pickEffort: [effort: string] }>()
+
+const providerTitle = computed(() => props.presetName ?? '')
 
 const rootEl = ref<HTMLElement | undefined>(undefined)
 const open = ref(false)
@@ -168,6 +172,7 @@ function pickEffort(effort: string) {
 
     <div v-if="open" class="model-pop" :class="{ right: alignRight }">
       <div class="pop-list">
+        <div v-if="providerTitle" class="pop-provider">{{ providerTitle }}</div>
         <button
           v-for="m in models"
           :key="m"
@@ -311,6 +316,15 @@ function pickEffort(effort: string) {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.pop-provider {
+  padding: 4px 8px 2px;
+  font-size: $font-size-xs;
+  color: $text-tertiary;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 // 模型列表与推理强度入口的分隔

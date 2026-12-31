@@ -7,11 +7,11 @@ import { useAgentStore } from '@/stores/agent'
 import { useModelPresetStore } from '@/stores/modelPreset'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import { openSettings, showSettings } from '@/composables/settingsModal'
-import { forkConversation, stopOrchestration } from '@/api/conversation'
+import { forkConversation, listCommands, stopOrchestration } from '@/api/conversation'
 import { fetchEffortCapability, type EffortCapability } from '@/api/modelPreset'
 import { getWechatStatus, updateWechatSettings, type WechatStatus } from '@/api/wechat'
 import { getQqStatus, updateQqSettings, type QqStatus } from '@/api/qq'
-import type { Agent, AskRequest, Attachment, Message, MessageQuote, OpRequest } from '@/types'
+import type { Agent, AskRequest, Attachment, CustomCommand, Message, MessageQuote, OpRequest } from '@/types'
 import MessageBubble from '@/components/common/MessageBubble.vue'
 import AskCard from '@/components/common/AskCard.vue'
 import PlanCard from '@/components/common/PlanCard.vue'
@@ -19,6 +19,7 @@ import { ensureTicker, formatRemaining, remainingSeconds } from '@/utils/countdo
 import { isSessionGrantableOp } from '@/utils/opTypes'
 import SessionGrantsPopover from '@/components/common/SessionGrantsPopover.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
+import TodoListBar from '@/components/common/TodoListBar.vue'
 import ContextMeter from './ContextMeter.vue'
 import ModelSwitcher from './ModelSwitcher.vue'
 import ChatMenu from './components/ChatMenu.vue'
@@ -31,7 +32,7 @@ import { channelConversation } from '@/utils/conversationName'
 import { QQ_AVATAR } from '@/constants/channelAvatars'
 import { fsContentUrl, isImagePath } from '@/utils/image'
 import { copyImage, copyText } from '@/utils/clipboard'
-import { isBgWakeNote } from '@/utils/messages'
+import { isHiddenUserNote } from '@/utils/messages'
 import { showToast } from '@/composables/toast'
 import { desktop, pathBasename } from '@/api/desktop'
 import { useRealtimeVoice } from '@/composables/realtimeVoice'
@@ -66,6 +67,72 @@ const showFileGrants = ref(false)
 const showToolGrants = ref(false)
 const pendingAttachments = ref<Attachment[]>([])
 
+// 自定义斜杠命令：输入框以 / 开头且尚未进入参数时弹出候选，选择后填 /name ，发送时展开模板
+const customCommands = ref<CustomCommand[]>([])
+const slashIndex = ref(0)
+const inputFocused = ref(false)
+const slashDismissedText = ref<string | null>(null)
+
+async function loadCommands() {
+  if (!props.id) return
+  try {
+    customCommands.value = await listCommands(props.id)
+  } catch {
+    customCommands.value = []
+  }
+}
+
+const slashQuery = computed<string | null>(() => {
+  if (!inputFocused.value || mention.value) return null
+  if (slashDismissedText.value === draft.value) return null
+  const m = /^\/(\S*)$/.exec(draft.value)
+  return m ? m[1].toLowerCase() : null
+})
+
+const slashCandidates = computed(() => {
+  const q = slashQuery.value
+  if (q === null) return []
+  return customCommands.value.filter((c) => c.name.toLowerCase().startsWith(q))
+})
+
+watch(slashCandidates, () => {
+  slashIndex.value = 0
+})
+
+function pickCommand(cmd: CustomCommand) {
+  const el = inputRef.value
+  draft.value = `/${cmd.name} `
+  slashDismissedText.value = null
+  nextTick(() => {
+    el?.focus()
+    const caret = draft.value.length
+    el?.setSelectionRange(caret, caret)
+  })
+}
+
+/** 把输入 /name args 展开成命令模板：替换 $ARGUMENTS 与 $1..$9；模板无占位符时把参数追加在末尾 */
+function expandCommandInput(text: string): string {
+  if (!text.startsWith('/')) return text
+  const m = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text)
+  if (!m) return text
+  const cmd = customCommands.value.find((c) => c.name === m[1])
+  if (!cmd) return text
+  const args = (m[2] ?? '').trim()
+  const parts = args ? args.split(/\s+/) : []
+  let out = cmd.content
+  let used = false
+  if (out.includes('$ARGUMENTS')) {
+    out = out.split('$ARGUMENTS').join(args)
+    used = true
+  }
+  out = out.replace(/\$([1-9])/g, (_all, d: string) => {
+    used = true
+    return parts[Number(d) - 1] ?? ''
+  })
+  if (!used && args) out = out ? `${out}\n\n${args}` : args
+  return out.trim() || text
+}
+
 // @ 成员自动补全：start 为草稿中 @ 的下标，query 为 @ 后到光标间的文本
 const mention = ref<{ start: number; query: string } | null>(null)
 const mentionIndex = ref(0)
@@ -74,7 +141,7 @@ let mentionDismissed: { start: number; pos: number } | null = null
 
 const conversation = computed(() => conversationStore.conversations.find((c) => c.id === props.id))
 // 后台任务唤醒附注只给模型看（上下文里的用户轮次），界面消息流不展示——任务状态见输入框右上角胶囊
-const messages = computed(() => conversationStore.currentMessages.filter((m) => !isBgWakeNote(m)))
+const messages = computed(() => conversationStore.currentMessages.filter((m) => !isHiddenUserNote(m)))
 /** 最近一轮回复的统计（done 事件带回；下一轮发送时由 store 清除） */
 const lastRoundStats = computed(() => (props.id ? conversationStore.roundStatsByConv[props.id] : undefined))
 
@@ -308,6 +375,8 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   finish: 'chat.toolFinish',
   recordToMemory: 'chat.toolRecordMemory',
   retrieveFromMemory: 'chat.toolRetrieveMemory',
+  update_memory: 'chat.toolUpdateMemory',
+  forget_memory: 'chat.toolForgetMemory',
 }
 
 // 消息气泡右键菜单（仅气泡本体）：imgSrc 非空表示右键点在气泡内的图片上，额外提供复制图片
@@ -443,6 +512,8 @@ const OP_TITLES = computed<Record<string, string>>(() => ({
   task_update: t('chat.opTaskUpdate'),
   task_delete: t('chat.opTaskDelete'),
   file_delete: t('chat.opFileDelete'),
+  memory_update: t('chat.opMemoryUpdate'),
+  memory_delete: t('chat.opMemoryDelete'),
   mcp_server_create: t('chat.opMcpServerCreate'),
   mcp_server_update: t('chat.opMcpServerUpdate'),
   mcp_server_delete: t('chat.opMcpServerDelete'),
@@ -465,6 +536,48 @@ async function answerAsk(ask: AskRequest, text: string) {
   }
 }
 
+const turnInterrupted = computed(() => !!conversationStore.turnStateByConv[props.id]?.interrupted)
+const resumablePlan = computed(() => conversationStore.turnStateByConv[props.id]?.resumablePlan)
+const resumablePlanBrief = computed(() => {
+  const plan = resumablePlan.value?.plan?.replace(/\s+/g, ' ').trim() ?? ''
+  return plan.length > 60 ? `${plan.slice(0, 60)}…` : plan
+})
+const todos = computed(() => conversationStore.todosByConv[props.id] ?? [])
+const turnBusy = computed(() => !!conversationStore.typingByConv[props.id] || !!conversationStore.activeMsgIdByConv[props.id])
+
+async function handleContinueTurn() {
+  if (turnBusy.value) return
+  try {
+    await conversationStore.continueRound(props.id)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : t('chat.continueFailed'))
+  }
+}
+
+async function handleReplanTurn() {
+  if (turnBusy.value) return
+  const ok = await confirmAction({
+    title: t('chat.turnReplanTitle'),
+    message: t('chat.turnReplanConfirm'),
+    confirmText: t('chat.turnReplanOk'),
+    cancelText: t('chat.turnReplanCancel'),
+  })
+  if (!ok) return
+  try {
+    await conversationStore.continueRound(props.id, 'replan')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : t('chat.continueFailed'))
+  }
+}
+
+async function handleClearTodos() {
+  try {
+    await conversationStore.clearTodos(props.id)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : t('todo.clearFailed'))
+  }
+}
+
 const configTip = computed(() => {
   const agent = singleAgent.value
   if (!agent) return null
@@ -484,10 +597,12 @@ const singlePreset = computed(() => {
 
 const modelOptions = computed(() => singlePreset.value?.models ?? [])
 
-// 生效模型：会话点选（仍在预设列表内）优先，否则预设默认
+// 生效模型：会话点选 > 智能体级点选 > 预设默认（均须仍在预设列表内，与后端解析优先级一致）
 const currentModel = computed(() => {
   const picked = conversation.value?.modelName
   if (picked && modelOptions.value.includes(picked)) return picked
+  const agentModel = singleAgent.value?.modelName
+  if (agentModel && modelOptions.value.includes(agentModel)) return agentModel
   return singlePreset.value?.defaultModel ?? ''
 })
 
@@ -1000,6 +1115,7 @@ watch(
     watchedId = id
     // 进入/刷新会话即重算上下文指示，刷新页面后立即有数值，不必等下一轮回复
     conversationStore.refreshContextSize(id)
+    loadCommands()
   },
   { immediate: true },
 )
@@ -1019,7 +1135,8 @@ watch(
 watch(imageAgentName, () => scrollToBottom())
 
 async function handleSend() {
-  const content = draft.value.trim()
+  const raw = draft.value.trim()
+  const content = expandCommandInput(raw)
   const attachments = pendingAttachments.value
   const quoteSnapshot = quote.value
   if (!content && attachments.length === 0) return
@@ -1027,11 +1144,12 @@ async function handleSend() {
   pendingAttachments.value = []
   mention.value = null
   quote.value = null
+  slashDismissedText.value = null
   forceScrollToBottom()
   try {
     await conversationStore.sendMessage(content, attachments, quoteSnapshot)
   } catch (err) {
-    draft.value = content
+    draft.value = raw
     pendingAttachments.value = attachments
     quote.value = quoteSnapshot
     alertAction(err instanceof Error ? err.message : t('chat.sendFailed'))
@@ -1184,6 +1302,28 @@ async function handleStopReply() {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (slashCandidates.value.length > 0) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      slashIndex.value = (slashIndex.value + 1) % slashCandidates.value.length
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      slashIndex.value = (slashIndex.value - 1 + slashCandidates.value.length) % slashCandidates.value.length
+      return
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      pickCommand(slashCandidates.value[slashIndex.value])
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      slashDismissedText.value = draft.value
+      return
+    }
+  }
   if (mentionCandidates.value.length > 0) {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -1472,6 +1612,23 @@ function onKeydown(e: KeyboardEvent) {
       <router-link :to="`/contact/${singleAgent.id}`" class="link">{{ t('chat.goConfig') }}</router-link>
     </div>
 
+    <div v-if="turnInterrupted" class="turn-interrupted">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v6M12 16h.01" />
+      </svg>
+      <span>{{ t('chat.turnInterrupted') }}</span>
+      <span v-if="resumablePlan" class="turn-plan-hint">{{ t('chat.turnResumePlan', { plan: resumablePlanBrief }) }}</span>
+      <button type="button" class="turn-continue-btn" :disabled="turnBusy" @click="handleContinueTurn">
+        {{ turnBusy ? t('chat.turnContinuing') : t('chat.turnContinue') }}
+      </button>
+      <button v-if="resumablePlan" type="button" class="turn-replan-btn" :disabled="turnBusy" @click="handleReplanTurn">
+        {{ t('chat.turnReplan') }}
+      </button>
+    </div>
+
+    <TodoListBar v-if="todos.length" :todos="todos" @clear="handleClearTodos" />
+
     <div v-if="pendingRequests.length > 0" class="op-requests">
       <!-- 排队式审批：一次只弹最早的一条，决定/超时消失后再弹下一条，余量在卡片上方提示 -->
       <div v-if="pendingRequests.length > 1" class="op-queue-hint">{{ t('chat.opQueuedMore', { n: pendingRequests.length - 1 }) }}</div>
@@ -1520,6 +1677,21 @@ function onKeydown(e: KeyboardEvent) {
     >
       <div class="resize-handle" @pointerdown="onResizeStart" @dblclick="resetInputHeight" />
       <div v-if="isDragging" class="drop-hint">{{ t('chat.dropHint') }}</div>
+      <div v-if="slashCandidates.length > 0" class="mention-popup slash-popup">
+        <div class="mention-title">{{ t('chat.slashTitle') }}</div>
+        <button
+          v-for="(c, i) in slashCandidates"
+          :key="c.name"
+          type="button"
+          class="mention-row slash-row"
+          :class="{ active: i === slashIndex }"
+          @mousedown.prevent="pickCommand(c)"
+          @mousemove="slashIndex = i"
+        >
+          <span class="slash-cmd">/{{ c.name }}</span>
+          <span class="slash-desc" :title="c.description || c.argumentHint">{{ c.description || c.argumentHint }}</span>
+        </button>
+      </div>
       <div v-if="mentionCandidates.length > 0" class="mention-popup">
         <div class="mention-title">{{ t('chat.pickMentionAt') }}</div>
         <button
@@ -1604,6 +1776,8 @@ function onKeydown(e: KeyboardEvent) {
         @click="syncMention"
         @keyup="syncMention"
         @keydown="onKeydown"
+        @focus="inputFocused = true; loadCommands()"
+        @blur="inputFocused = false"
         @paste="onPaste"
       />
       <div class="send-row">
@@ -1630,6 +1804,7 @@ function onKeydown(e: KeyboardEvent) {
         <!-- 会话级模型切换：上下文用量右侧，点开向上弹出预设内模型列表与推理强度档位，下一回合生效 -->
         <ModelSwitcher
           v-if="showModelSwitcher"
+          :preset-name="singlePreset?.name ?? ''"
           :models="modelOptions"
           :default-model="singlePreset?.defaultModel ?? ''"
           :current="currentModel"
@@ -2582,6 +2757,74 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+.turn-interrupted {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  padding: $spacing-sm $spacing-lg;
+  background: rgba(var(--c-primary-rgb), 0.08);
+  border-top: 1px solid rgba(var(--c-primary-rgb), 0.22);
+  color: $text-secondary;
+  font-size: $font-size-sm;
+  flex-shrink: 0;
+
+  svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: $primary-color;
+  }
+
+  .turn-plan-hint {
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: $text-secondary;
+    opacity: 0.85;
+  }
+
+  .turn-replan-btn {
+    margin-left: 0;
+    padding: 4px $spacing-md;
+    border-radius: $radius-sm;
+    border: 1px solid rgba(var(--c-primary-rgb), 0.35);
+    background: transparent;
+    color: $primary-color;
+    font-size: $font-size-sm;
+    cursor: pointer;
+    flex-shrink: 0;
+    &:hover {
+      background: rgba(var(--c-primary-rgb), 0.08);
+    }
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  }
+
+  .turn-continue-btn {
+    order: 10;
+    padding: 4px $spacing-md;
+    border-radius: $radius-sm;
+    background: $primary-color;
+    color: $text-white;
+    font-size: $font-size-xs;
+    cursor: pointer;
+    transition: background $transition-fast;
+
+    &:hover:not(:disabled) {
+      background: $primary-hover;
+    }
+
+    &:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+  }
+}
+
 .input-area {
   position: relative;
   flex-shrink: 0;
@@ -2696,6 +2939,36 @@ function onKeydown(e: KeyboardEvent) {
       overflow: hidden;
       text-overflow: ellipsis;
     }
+  }
+}
+
+.slash-popup {
+  width: 320px;
+}
+
+.slash-row {
+  display: flex;
+  align-items: baseline;
+  gap: $spacing-sm;
+
+  .slash-cmd {
+    font-size: $font-size-sm;
+    font-weight: 500;
+    color: $text-primary;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .slash-desc {
+    font-size: $font-size-xs;
+    color: $text-tertiary;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &.active .slash-cmd {
+    color: $primary-color;
   }
 }
 

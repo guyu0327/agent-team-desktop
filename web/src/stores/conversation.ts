@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { t } from '@/i18n'
-import type { AskRequest, Attachment, BackgroundTask, Conversation, Message, MessageQuote, OpRequest, PlanRequest, RoundStats } from '@/types'
+import type { AskRequest, Attachment, BackgroundTask, Conversation, Message, MessageQuote, OpRequest, PlanRequest, RoundStats, TodoItem, TurnState } from '@/types'
 import { listBackgroundTasks } from '@/api/backgroundTask'
 import {
   addMembers,
@@ -9,11 +9,15 @@ import {
   archiveConversation as apiArchive,
   createGroup as apiCreateGroup,
   answerPlan,
+  continueConversationStream,
   createSingle,
   decideOperation,
   deleteConversation,
   getContextSize,
+  clearTodos as apiClearTodos,
+  getTurnState,
   listConversations,
+  listTodos,
   listMessages,
   listTaskConversations,
   markRead,
@@ -74,6 +78,10 @@ export const useConversationStore = defineStore('conversation', () => {
   const opRequestsByConv = ref<Record<string, OpRequest[]>>({})
   /** 会话 -> 最近一轮回复的统计（done 事件携带，消息区底部浅色一行；下一轮发送时清除） */
   const roundStatsByConv = ref<Record<string, RoundStats | undefined>>({})
+  /** 会话 -> 最新回合状态（仅 interrupted 时前端显示「继续」入口；进入会话/回合收尾时刷新） */
+  const turnStateByConv = ref<Record<string, TurnState | undefined>>({})
+  /** 会话 -> 任务清单（update_todo 写入；SSE todo_updated 实时更新，进入会话时拉取回显） */
+  const todosByConv = ref<Record<string, TodoItem[]>>({})
   /** 会话 -> 待回答的智能体提问（ask_user，逐个弹卡；回答后移除，AI 继续该回合） */
   const asksByConv = ref<Record<string, AskRequest[]>>({})
   /** 会话 -> 待决定的任务计划卡（submit_plan，批准/取消后协作才推进；终止时后端按取消唤醒并关闭） */
@@ -113,6 +121,35 @@ export const useConversationStore = defineStore('conversation', () => {
     } catch {
       /* 忽略：后端不可达时胶囊保持现有数据 */
     }
+  }
+
+  /** 拉取会话最新回合状态（中断检测）；失败静默，不阻塞会话打开 */
+  async function loadTurnState(conversationId: string) {
+    try {
+      const state = await getTurnState(conversationId)
+      if (state.interrupted) {
+        turnStateByConv.value[conversationId] = state
+      } else {
+        delete turnStateByConv.value[conversationId]
+      }
+    } catch {
+      /* 忽略：下次进入会话或回合收尾再刷新 */
+    }
+  }
+
+  /** 拉取会话任务清单（进入会话/任务页/历史详情回显）；失败静默 */
+  async function loadTodos(conversationId: string) {
+    try {
+      todosByConv.value[conversationId] = await listTodos(conversationId)
+    } catch {
+      /* 忽略：SSE 到达或下次进入再刷新 */
+    }
+  }
+
+  /** 手动清空会话任务清单（终止任务后残留的旧清单可直接清除） */
+  async function clearTodos(conversationId: string) {
+    await apiClearTodos(conversationId)
+    todosByConv.value[conversationId] = []
   }
 
   /** 是否还有运行中的后台任务（订阅保活判定用：有任务在跑就不释放 SSE，结束事件能实时刷到） */
@@ -310,6 +347,8 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   async function openMessages(id: string) {
+    void loadTurnState(id)
+    void loadTodos(id)
     // 记录请求时的筛选条件：响应回来若筛选已变（快速切换任务/会话），丢弃本次结果，
     // 避免旧条件的（可能为空的）结果覆盖新内容——表现为内容闪一下后消失
     const filter = taskFilter.value ?? undefined
@@ -371,7 +410,7 @@ export const useConversationStore = defineStore('conversation', () => {
     // 后台任务唤醒通知（senderId=bgtask）在消息流里按系统分隔条隐藏，列表预览同样跳过：
     // 显示多行附注全文与「结束通知不在消息流展示」口径冲突（服务端 setLastMessage 同款过滤）；
     // 智能体随后的汇报会以自己的文本刷新预览与时间戳
-    if (msg.senderId === 'bgtask') return
+    if (msg.senderId === 'bgtask' || msg.senderId === 'turn_continue') return
     conv.lastMessage =
       conv.type === 'group' && msg.senderType === 'agent'
         ? `${agentStore.getById(msg.senderId)?.name ?? t('common.member')}: ${msg.content}`
@@ -597,6 +636,9 @@ export const useConversationStore = defineStore('conversation', () => {
         // 任务终结即刷新列表（状态点/计时/终止按钮当场变化）；自然成功结束的唤醒回合随后由消息流照常进来
         void loadBgTasks(e.conversationId)
       },
+      onTodoUpdated: (e) => {
+        todosByConv.value[e.conversationId] = e.todos
+      },
       onInterrupt: () => {
         // SSE 瞬断/异常断开（EventSource 自动重连）：与回合收尾（finish）的区别在于不清
         // 计划/审批/提问卡——后端快照重放不含卡类事件，清了即永久丢失；清掉的瞬态若回合
@@ -656,6 +698,8 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       loadConversations().catch(() => {})
       loadTaskConversations().catch(() => {})
+      void loadTurnState(conversationId)
+      void loadTodos(conversationId)
       if (state.needsResync && activeId.value === conversationId) {
         openMessages(conversationId).catch(() => {})
       }
@@ -675,13 +719,40 @@ export const useConversationStore = defineStore('conversation', () => {
       if (e?.roundStats) roundStatsByConv.value[conversationId] = e.roundStats
     }
     activeSendConvs.add(conversationId)
-    // 新一轮开始：清掉上一轮的统计行，等本轮 done 带回新数据
+    // 新一轮开始：清掉上一轮的统计行与中断横幅，等本轮 done 带回新数据
     delete roundStatsByConv.value[conversationId]
+    delete turnStateByConv.value[conversationId]
     try {
       // 思考中状态从发出消息即开始（此前要到 reply_start 才置位，而 reply_start 与首个
       // 文本增量几乎同时到达，动画基本不可见），直到本轮流式回复结束由 finally 清理
       typingByConv.value[conversationId] = true
       await sendMessageStream(conversationId, content, handlers, attachments, quote)
+    } finally {
+      activeSendConvs.delete(conversationId)
+      if (interjected) {
+        if (activeId.value === conversationId) markRead(conversationId).catch(() => {})
+        loadConversations().catch(() => {})
+        void refreshContextSize(conversationId)
+      } else {
+        await finish()
+      }
+    }
+  }
+
+  /** 继续被中断的回合：与 doSend 同构的本地流，服务端按中断前工具日志生成续跑提示 */
+  async function continueRound(conversationId: string, mode?: 'resume' | 'replan') {
+    const { handlers, finish } = streamHandlers(conversationId)
+    let interjected = false
+    handlers.onDone = (e) => {
+      if (e?.interjected) interjected = true
+      if (e?.roundStats) roundStatsByConv.value[conversationId] = e.roundStats
+    }
+    activeSendConvs.add(conversationId)
+    delete roundStatsByConv.value[conversationId]
+    delete turnStateByConv.value[conversationId]
+    try {
+      typingByConv.value[conversationId] = true
+      await continueConversationStream(conversationId, handlers, mode)
     } finally {
       activeSendConvs.delete(conversationId)
       if (interjected) {
@@ -940,6 +1011,12 @@ export const useConversationStore = defineStore('conversation', () => {
     isTaskRunning,
     totalTaskUnread,
     roundStatsByConv,
+    turnStateByConv,
+    loadTurnState,
+    continueRound,
+    todosByConv,
+    loadTodos,
+    clearTodos,
     planRequestsByConv,
     pendingPlans,
     answerPlanAction,

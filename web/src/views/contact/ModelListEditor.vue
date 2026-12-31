@@ -161,7 +161,7 @@ defineExpose({ startAdd })
               <path d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01" />
             </svg>
           </span>
-          <span class="model-id">{{ m }}</span>
+          <span class="model-id" :title="m">{{ m }}</span>
           <span v-if="m === defaultModel" class="default-badge">{{ t('presetForm.modelDefault') }}</span>
           <button type="button" class="row-btn" :title="t('presetForm.modelEditTitle')" @click.stop="startEdit(i)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -213,9 +213,9 @@ defineExpose({ startAdd })
   gap: $spacing-xs;
 }
 
-// 列表过长时内部滚动（约 7 行），不把表单其余字段挤走
+// 列表过长时内部滚动（一页最多显示 5 行：每行 34px = 行内 22px 按钮 + 上下 6px 内边距），不把表单其余字段挤走
 .rows {
-  max-height: 220px;
+  max-height: 170px;
   overflow-y: auto;
 }
 
@@ -272,8 +272,11 @@ defineExpose({ startAdd })
   flex: 1;
   min-width: 0;
   font-size: $font-size-sm;
+  line-height: 20px;
   color: $text-primary;
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .row-input {
@@ -284,6 +287,7 @@ defineExpose({ startAdd })
   outline: none;
   color: $text-primary;
   font-size: $font-size-sm;
+  line-height: 20px;
 
   &::placeholder {
     color: $text-tertiary;

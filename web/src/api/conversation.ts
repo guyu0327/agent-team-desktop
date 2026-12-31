@@ -1,4 +1,4 @@
-import type { AskRequest, Attachment, BrowseActivityItem, Conversation, Message, MessageQuote, OpGrant, OpRequest, PlanRequest, RoundStats, ToolActivityItem, WebActivityItem } from '@/types'
+import type { AskRequest, Attachment, BrowseActivityItem, Conversation, CustomCommand, Message, MessageQuote, OpGrant, OpRequest, PlanRequest, RoundStats, TodoItem, ToolActivityItem, TurnState, WebActivityItem } from '@/types'
 import { t } from '@/i18n'
 import { API_TOKEN, apiHeaders, apiUrl } from './base'
 import { request } from './http'
@@ -272,6 +272,8 @@ export interface SendStreamHandlers {
   onCompressEnd?(e: { conversationId: string; ok: boolean; error?: string }): void
   /** 后台任务终结（自然退出/被终止）：任务胶囊刷新状态；自然成功结束还会另有唤醒回合进来 */
   onBgTaskEnd?(e: { conversationId: string; taskId: string; ok: boolean; stopped: boolean; exitCode: number }): void
+  /** 任务清单更新（update_todo 写入后实时推送）：全量替换，前端按会话展示进度条 */
+  onTodoUpdated?(e: { conversationId: string; todos: TodoItem[] }): void
   /** 回合结束；e.interjected=true 为插话回执流（消息已落库并扇出，主轮仍在流式，勿做回合收尾）；
    *  e.roundStats 为本轮统计（耗时/工具调用/被拒审批），输入区上方浅色一行展示 */
   onDone?(e?: { interjected?: boolean; roundStats?: RoundStats }): void
@@ -307,8 +309,22 @@ export async function sendMessageStream(
       quote: quote ? { senderType: quote.senderType, senderName: quote.senderName ?? '', content: quote.content } : undefined,
     }),
   })
+  await consumeSse(res, handlers)
+}
+
+/** 继续被中断的回合：与发消息同构的 SSE 流（服务端生成隐藏续跑消息并开启新回合） */
+export async function continueConversationStream(
+  conversationId: string,
+  handlers: SendStreamHandlers,
+  mode?: 'resume' | 'replan',
+): Promise<void> {
+  const query = mode ? `?mode=${encodeURIComponent(mode)}` : ''
+  const res = await fetch(apiUrl(`/api/conversations/${conversationId}/continue${query}`), {
+    method: 'POST',
+    headers: apiHeaders({ Accept: 'text/event-stream' }),
+  })
   if (!res.ok || !res.body) {
-    let message = `${t('chat.sendFailed')} (${res.status})`
+    let message = `${t('chat.continueFailed')} (${res.status})`
     try {
       const data = await res.json()
       if (typeof data?.message === 'string') message = data.message
@@ -317,8 +333,32 @@ export async function sendMessageStream(
     }
     throw new Error(message)
   }
+  await consumeSse(res, handlers)
+}
 
-  const reader = res.body.getReader()
+/** 回合状态：最新回合是否因应用退出/重启而中断（前端显示「继续」入口） */
+export function getTurnState(conversationId: string): Promise<TurnState> {
+  return request(`/conversations/${conversationId}/turn-state`)
+}
+
+/** 会话任务清单（进入会话/历史详情时拉取；实时更新走 SSE todo_updated） */
+export function listTodos(conversationId: string): Promise<TodoItem[]> {
+  return request(`/conversations/${conversationId}/todos`)
+}
+
+/** 自定义斜杠命令列表（全局 + 当前会话工作区项目命令，同名项目覆盖全局） */
+export function listCommands(conversationId: string): Promise<CustomCommand[]> {
+  return request(`/conversations/${conversationId}/commands`)
+}
+
+/** 手动清空会话任务清单（折叠条清空按钮） */
+export function clearTodos(conversationId: string): Promise<{ removed: number }> {
+  return request(`/conversations/${conversationId}/todos`, { method: 'DELETE' })
+}
+
+async function consumeSse(res: Response, handlers: SendStreamHandlers): Promise<void> {
+  const body = res.body!
+  const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
 
@@ -429,6 +469,9 @@ function dispatch(block: SseBlock, handlers: SendStreamHandlers) {
     case 'bgtask_end':
       handlers.onBgTaskEnd?.(payload)
       break
+    case 'todo_updated':
+      handlers.onTodoUpdated?.(payload)
+      break
     case 'done':
       handlers.onDone?.(payload)
       break
@@ -444,7 +487,7 @@ const STREAM_EVENTS = [
   'discussion_start', 'discussion_end', 'op_request', 'ask_user',
   'image_start', 'image_end',
   'web_activity', 'browser_activity', 'tool_activity', 'system_note', 'context_size',
-  'compress_start', 'compress_end', 'bgtask_end', 'done', 'plan_request',
+  'compress_start', 'compress_end', 'bgtask_end', 'todo_updated', 'done', 'plan_request',
 ] as const
 
 /**

@@ -127,29 +127,20 @@ const backupBusy = ref(false)
 const restoreBusy = ref(false)
 const backupFeedback = ref<{ ok: boolean; text: string } | null>(null)
 
-const overallMin = ref(60)
-const memberMin = ref(5)
 const idleMin = ref(5)
-const savedOverall = ref(60)
-const savedMember = ref(5)
 const savedIdle = ref(5)
 const limitsSaving = ref(false)
 const limitsFeedback = ref<{ ok: boolean; text: string } | null>(null)
 
-const limitsDirty = computed(() => overallMin.value !== savedOverall.value || memberMin.value !== savedMember.value || idleMin.value !== savedIdle.value)
+const limitsDirty = computed(() => idleMin.value !== savedIdle.value)
 
 function resetLimits() {
-  overallMin.value = savedOverall.value
-  memberMin.value = savedMember.value
   idleMin.value = savedIdle.value
 }
 
 async function saveLimits() {
-  const overall = Math.floor(Number(overallMin.value))
-  const member = Math.floor(Number(memberMin.value))
   const idle = Math.floor(Number(idleMin.value))
-  if (!Number.isFinite(overall) || overall < 1 || overall > 1440 || !Number.isFinite(member) || member < 1 || member > 120
-      || !Number.isFinite(idle) || idle < 1 || idle > 60) {
+  if (!Number.isFinite(idle) || idle < 1 || idle > 60) {
     limitsFeedback.value = { ok: false, text: t('settings.limitsInvalid') }
     return
   }
@@ -157,12 +148,8 @@ async function saveLimits() {
   limitsSaving.value = true
   limitsFeedback.value = null
   try {
-    const s = await updateCoordinationLimits(overall, member, idle)
-    overallMin.value = s.overallMinutes
-    memberMin.value = s.memberMinutes
+    const s = await updateCoordinationLimits(idle)
     idleMin.value = s.idleMinutes
-    savedOverall.value = s.overallMinutes
-    savedMember.value = s.memberMinutes
     savedIdle.value = s.idleMinutes
     limitsFeedback.value = { ok: true, text: t('settings.limitsSaved') }
   } catch (e) {
@@ -427,11 +414,7 @@ onMounted(async () => {
   }
   try {
     const l = await getCoordinationLimits()
-    overallMin.value = l.overallMinutes
-    memberMin.value = l.memberMinutes
     idleMin.value = l.idleMinutes
-    savedOverall.value = l.overallMinutes
-    savedMember.value = l.memberMinutes
     savedIdle.value = l.idleMinutes
   } catch (e) {
     limitsFeedback.value = { ok: false, text: e instanceof Error ? e.message : t('settings.loadFailed') }
@@ -678,13 +661,13 @@ async function toggleLaunchAtLogin() {
   }
 }
 /** 音乐律动：点按即生效；采集失败轻提示（开关状态重启自动恢复） */
-const { active: danceActive, start: danceStart, stop: danceStop } = useMusicDance()
+const { enabled: danceEnabled, start: danceStart, stop: danceStop } = useMusicDance()
 const danceToggling = ref(false)
 async function toggleDance() {
   if (danceToggling.value) return
   danceToggling.value = true
   try {
-    if (danceActive.value) danceStop()
+    if (danceEnabled.value) danceStop()
     else await danceStart()
   } catch (e) {
     console.warn('[musicDance] 采集系统声音失败', e)
@@ -800,7 +783,7 @@ function replayTour() {
             <span class="row-info">
               <span class="row-name" :title="t('settings.musicDanceDesc')">{{ t('settings.musicDance') }}</span>
             </span>
-            <span class="switch" :class="{ on: danceActive }"><span class="knob"></span></span>
+            <span class="switch" :class="{ on: danceEnabled }"><span class="knob"></span></span>
           </button>
 
           <div class="setting-row">
@@ -1017,15 +1000,6 @@ function replayTour() {
       <div v-show="activePage === 'collab'" class="page">
         <h3 class="group-title">{{ t('settings.limits') }}</h3>
 
-          <div class="field">
-            <label class="label">{{ t('settings.limitsOverall') }}</label>
-            <input v-model.number="overallMin" class="input" type="number" min="1" max="1440" :placeholder="t('settings.limitsOverallPlaceholder')" />
-          </div>
-
-          <div class="field">
-            <label class="label">{{ t('settings.limitsMember') }}</label>
-            <input v-model.number="memberMin" class="input" type="number" min="1" max="120" :placeholder="t('settings.limitsMemberPlaceholder')" />
-          </div>
 
           <div class="field">
             <label class="label">{{ t('settings.limitsIdle') }}</label>
@@ -1040,7 +1014,6 @@ function replayTour() {
           </div>
 
         <h3 class="group-title">{{ t('settings.compression') }}</h3>
-          <p class="compression-always">{{ t('settings.compressionAlwaysOn') }}</p>
 
           <div class="field">
             <label class="label" :title="t('settings.compressionBudgetDesc')">{{ t('settings.compressionBudget') }}</label>
@@ -1399,7 +1372,8 @@ function replayTour() {
 }
 
 // 压缩强制常开的说明行（开关已移除）
-.compression-always {
+.compression-always,
+.limits-desc {
   margin: 0 0 $spacing-md;
   font-size: $font-size-xs;
   line-height: 1.5;

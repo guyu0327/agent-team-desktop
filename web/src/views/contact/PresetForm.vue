@@ -5,6 +5,7 @@ import type { ModelPresetDraft, ModelPresetProtocol, ModelPresetTestResult } fro
 import { useModelPresetStore } from '@/stores/modelPreset'
 import { testModelPreset, fetchProviderModels } from '@/api/modelPreset'
 import { isChatProtocol } from '@/utils/preset'
+import { isHttpUrl, resolveModelsUrlPreview } from '@/utils/modelEndpoint'
 import { BUILTIN_PROVIDERS, matchProvider } from '@/utils/providers'
 import ModelListEditor from './ModelListEditor.vue'
 import ModelPickDialog from './ModelPickDialog.vue'
@@ -31,6 +32,8 @@ const form = reactive<ModelPresetDraft & { apiKey: string }>({
   defaultModel: '',
   remark: '',
   reasoningEffort: '',
+  modelsUrl: '',
+  endpointPath: '',
 })
 
 // 供应商模式：选中的内置供应商 key，'' 为未选
@@ -54,10 +57,17 @@ function syncForm() {
   form.defaultModel = e?.defaultModel ?? ''
   form.remark = e?.remark ?? ''
   form.reasoningEffort = e?.reasoningEffort ?? ''
-  const matched = e ? matchProvider(e.baseUrl, e.protocol) : undefined
+  form.modelsUrl = e?.modelsUrl ?? ''
+  form.endpointPath = e?.endpointPath ?? ''
+  // 带地址覆盖的预设回自定义页签展示，避免保存时丢失高级字段
+  const matched = e && !form.modelsUrl && !form.endpointPath ? matchProvider(e.baseUrl, e.protocol) : undefined
   // 新建默认供应商页签；编辑按地址匹配内置供应商，匹配上则供应商页签，否则自定义页签
   tab.value = !e || matched ? 'provider' : 'custom'
   providerKey.value = matched?.key ?? ''
+  // 旧自定义预设未存列表地址时按当前 API 地址补全显示
+  if (tab.value === 'custom' && !form.modelsUrl.trim() && form.baseUrl.trim()) {
+    form.modelsUrl = resolveModelsUrlPreview(form.protocol, form.baseUrl)
+  }
   fetchError.value = ''
   testResult.value = null
   fetchSeq++
@@ -92,27 +102,35 @@ const BASE_URL_PLACEHOLDERS = computed<Record<ModelPresetProtocol, string>>(() =
   'siliconflow-image': t('presetForm.urlPhSiliconflow'),
 }))
 
-// 框架按协议在地址后拼接固定端点，输入框下方实时预览最终请求地址（仅对话类有拼接）：
-// OpenAI 扩展会识别地址末尾的版本段（/v1、/v3 等），此时不重复补 /v1；
-// Gemini 的端点含模型名称，取点选的默认模型随表单实时带入
 // 实际生效的默认模型：优先用户点选的（须在列表内），否则回落列表第一个
 const defaultModel = computed(() =>
   form.defaultModel && form.models.includes(form.defaultModel) ? form.defaultModel : (form.models[0] ?? ''),
 )
 
-const urlPreview = computed(() => {
-  if (!isChatProtocol(form.protocol)) return ''
-  const base = form.baseUrl.trim().replace(/\/+$/, '')
-  const endpoint =
-    form.protocol === 'openai-chat'
-      ? /\/v\d+$/.test(base)
-        ? '/chat/completions'
-        : '/v1/chat/completions'
-      : form.protocol === 'anthropic-chat'
-        ? '/v1/messages'
-        : `/v1beta/models/${defaultModel.value || t('presetForm.urlModelPh')}:generateContent`
-  return base + endpoint
-})
+// 输入 API 地址/切换协议后，自动按统一解析规则填好模型列表地址（仍可手动修改覆盖）
+function autofillModelsUrl() {
+  if (tab.value !== 'custom') return
+  form.modelsUrl = resolveModelsUrlPreview(form.protocol, form.baseUrl)
+}
+
+function onBaseUrlInput() {
+  autofillModelsUrl()
+}
+
+function onProtocolChange() {
+  autofillModelsUrl()
+}
+
+function selectTab(next: FormTab) {
+  // 从供应商页签切到自定义：供应商名是自动填充的展示名，切走时清空，避免带着内置供应商名当自定义供应商
+  if (next === 'custom' && tab.value === 'provider' && provider.value && form.name === t(provider.value.labelKey)) {
+    form.name = ''
+  }
+  tab.value = next
+  if (next === 'custom' && !form.modelsUrl.trim()) {
+    autofillModelsUrl()
+  }
+}
 
 // ---- 模型列表拉取：拉取成功后弹出选择窗口，挑选多少个就追加多少个 ----
 const fetching = ref(false)
@@ -133,7 +151,7 @@ async function fetchModels() {
       protocol: form.protocol,
       baseUrl: form.baseUrl,
       apiKey: form.apiKey,
-      modelsUrl: provider.value?.modelsUrl ?? '',
+      modelsUrl: tab.value === 'custom' ? form.modelsUrl.trim() : (provider.value?.modelsUrl ?? ''),
     })
     if (seq !== fetchSeq) return
     pickList.value = res.models
@@ -170,6 +188,8 @@ function onProviderChange() {
   form.baseUrl = p.baseUrl
   form.models = []
   form.name = t(p.labelKey)
+  form.modelsUrl = ''
+  form.endpointPath = ''
   fetchError.value = ''
   testResult.value = null
   if (form.apiKey.trim()) {
@@ -197,14 +217,21 @@ const saving = ref(false)
 const formError = ref('')
 
 function validate(): string {
+  if (tab.value === 'custom' && !form.name.trim()) return t('presetForm.errName')
   if (!form.baseUrl.trim()) return t('presetForm.errBaseUrl')
+  const modelsUrl = form.modelsUrl.trim()
+  if (modelsUrl && !isHttpUrl(modelsUrl)) return t('presetForm.errModelsUrl')
+  const endpointPath = form.endpointPath.trim()
+  if (endpointPath && !endpointPath.startsWith('/') && !isHttpUrl(endpointPath)) return t('presetForm.errEndpointPath')
   if (form.models.length === 0) return t('presetForm.errModels')
   return ''
 }
 
-/** 显示名自动推导：供应商页签取供应商名，自定义页签取地址域名 */
+/** 显示名：供应商页签取内置供应商名，自定义页签取用户填写的供应商名（未填时测试连接等未保存场景兜底用地址域名） */
 function derivedName(): string {
   if (tab.value === 'provider' && provider.value) return t(provider.value.labelKey)
+  const filled = form.name.trim()
+  if (filled) return filled
   const b = form.baseUrl.trim()
   try {
     const u = new URL(b)
@@ -251,7 +278,7 @@ const testResult = ref<ModelPresetTestResult | null>(null)
 
 // 表单内容变化后旧测试结果即失效
 watch(
-  () => [form.protocol, form.baseUrl, form.apiKey, form.reasoningEffort, form.models.join('\n'), form.defaultModel],
+  () => [form.protocol, form.baseUrl, form.apiKey, form.reasoningEffort, form.models.join('\n'), form.defaultModel, form.endpointPath],
   () => {
     testResult.value = null
   },
@@ -270,6 +297,7 @@ async function testConnection() {
       apiKey: form.apiKey,
       reasoningEffort: form.reasoningEffort,
       model: defaultModel.value,
+      endpointPath: form.endpointPath,
     })
   } catch (e) {
     testResult.value = {
@@ -294,34 +322,46 @@ function latencyText(ms: number) {
       <h2 class="form-title">{{ isEdit ? t('presetForm.editTitle', { name: existing?.name ?? '' }) : t('presetForm.addTitle') }}</h2>
 
       <div class="tabs">
-        <button type="button" class="tab" :class="{ active: tab === 'provider' }" @click="tab = 'provider'">
+        <button type="button" class="tab" :class="{ active: tab === 'provider' }" @click="selectTab('provider')">
           {{ t('presetForm.tabProvider') }}
         </button>
-        <button type="button" class="tab" :class="{ active: tab === 'custom' }" @click="tab = 'custom'">
+        <button type="button" class="tab" :class="{ active: tab === 'custom' }" @click="selectTab('custom')">
           {{ t('presetForm.tabCustom') }}
         </button>
       </div>
 
-      <div v-if="tab === 'provider'" class="field">
-        <label class="label required">{{ t('presetForm.providerLabel') }}</label>
-        <select v-model="providerKey" class="input" @change="onProviderChange">
-          <option value="" disabled>{{ t('presetForm.providerPh') }}</option>
-          <optgroup v-for="g in PROVIDER_GROUPS" :key="g.group" :label="g.group">
-            <option v-for="p in g.items" :key="p.key" :value="p.key">{{ t(p.labelKey) }}</option>
-          </optgroup>
-        </select>
-      </div>
-      <div v-else class="field">
-        <label class="label required" :title="t('models.typeHint')">{{ t('models.typeLabel') }}</label>
-        <select v-model="form.protocol" class="input">
-          <option v-for="opt in PROTOCOL_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-        </select>
-      </div>
+      <template v-if="tab === 'provider'">
+        <div class="field">
+          <label class="label required">{{ t('presetForm.providerLabel') }}</label>
+          <select v-model="providerKey" class="input" @change="onProviderChange">
+            <option value="" disabled>{{ t('presetForm.providerPh') }}</option>
+            <optgroup v-for="g in PROVIDER_GROUPS" :key="g.group" :label="g.group">
+              <option v-for="p in g.items" :key="p.key" :value="p.key">{{ t(p.labelKey) }}</option>
+            </optgroup>
+          </select>
+        </div>
+      </template>
+      <template v-else>
+        <div class="field">
+          <label class="label required">{{ t('presetForm.providerLabel') }}</label>
+          <input v-model="form.name" class="input" maxlength="50" :placeholder="t('presetForm.providerNamePh')" />
+        </div>
+        <div class="field">
+          <label class="label required" :title="t('models.typeHint')">{{ t('models.typeLabel') }}</label>
+          <select v-model="form.protocol" class="input" @change="onProtocolChange">
+            <option v-for="opt in PROTOCOL_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+          </select>
+        </div>
+      </template>
 
       <div class="field">
         <label class="label required">{{ t('models.apiLabel') }}</label>
-        <input v-model="form.baseUrl" class="input" :placeholder="BASE_URL_PLACEHOLDERS[form.protocol]" />
-        <p v-if="urlPreview" class="url-preview">{{ t('presetForm.urlPreview', { url: urlPreview }) }}</p>
+        <input v-model="form.baseUrl" class="input" :placeholder="BASE_URL_PLACEHOLDERS[form.protocol]" @input="onBaseUrlInput" />
+      </div>
+
+      <div v-if="tab === 'custom' && form.protocol === 'openai-chat'" class="field">
+        <label class="label" :title="t('presetForm.endpointPathHint')">{{ t('presetForm.endpointPathLabel') }}</label>
+        <input v-model="form.endpointPath" class="input" :placeholder="t('presetForm.endpointPathPh')" />
       </div>
 
       <div class="field">
@@ -333,6 +373,11 @@ function latencyText(ms: number) {
           :placeholder="existing ? (existing.hasKey ? t('presetForm.keyPhExisting') : t('presetForm.keyPhMissing')) : t('presetForm.keyPhNew')"
           autocomplete="off"
         />
+      </div>
+
+      <div v-if="tab === 'custom'" class="field">
+        <label class="label" :title="t('presetForm.modelsUrlHint')">{{ t('presetForm.modelsUrlLabel') }}</label>
+        <input v-model="form.modelsUrl" class="input" :placeholder="t('presetForm.modelsUrlPh')" />
       </div>
 
       <div class="field">
@@ -356,16 +401,16 @@ function latencyText(ms: number) {
         <p v-if="fetchError" class="error">{{ fetchError }}</p>
       </div>
 
-      <div class="field">
-        <label class="label">{{ t('models.remarkLabel') }}</label>
-        <input v-model="form.remark" class="input" maxlength="50" :placeholder="t('presetForm.remarkPh')" />
-      </div>
-
       <div v-if="isChatProtocol(form.protocol)" class="field">
         <label class="label" :title="t('presetForm.reasoningHint')">{{ t('presetForm.reasoningLabel') }}</label>
         <select v-model="form.reasoningEffort" class="input">
           <option v-for="opt in REASONING_OPTIONS" :key="opt.value" :value="opt.value">{{ t(opt.labelKey) }}</option>
         </select>
+      </div>
+
+      <div class="field">
+        <label class="label">{{ t('models.remarkLabel') }}</label>
+        <input v-model="form.remark" class="input" maxlength="50" :placeholder="t('presetForm.remarkPh')" />
       </div>
 
       <p v-if="formError" class="error">{{ formError }}</p>
@@ -537,14 +582,6 @@ select.input {
 .error {
   font-size: $font-size-xs;
   color: #fa5151;
-}
-
-// API 地址下方的最终请求地址预览（框架拼接固定端点，随输入实时变化）
-.url-preview {
-  font-size: $font-size-xs;
-  color: $text-tertiary;
-  word-break: break-all;
-  line-height: 1.5;
 }
 
 .test-result {

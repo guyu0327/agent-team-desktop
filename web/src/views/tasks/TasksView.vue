@@ -10,6 +10,7 @@ import { showToast } from '@/composables/toast'
 import { exportConversation } from '@/utils/chatExport'
 import { t } from '@/i18n'
 import SearchBar from '@/components/common/SearchBar.vue'
+import PanelResize from '@/components/common/PanelResize.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import ConversationItem from '@/views/message/components/ConversationItem.vue'
 import TaskFormModal from './components/TaskFormModal.vue'
@@ -362,6 +363,7 @@ async function onFormSaved(conversationId: string) {
         />
       </div>
     </aside>
+    <PanelResize />
     <section class="content-area">
       <div class="task-body">
         <router-view />

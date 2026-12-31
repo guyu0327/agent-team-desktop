@@ -6,6 +6,7 @@ import { useModelPresetStore } from '@/stores/modelPreset'
 import { isChatProtocol } from '@/utils/preset'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import SearchBar from '@/components/common/SearchBar.vue'
+import PanelResize from '@/components/common/PanelResize.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import ApplyAgentsDialog from './ApplyAgentsDialog.vue'
 import { showToast } from '@/composables/toast'
@@ -201,6 +202,7 @@ async function onCtxSelect(key: string) {
         </button>
       </div>
     </aside>
+    <PanelResize />
     <section class="content-area">
       <router-view />
     </section>

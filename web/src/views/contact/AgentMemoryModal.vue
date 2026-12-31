@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
   listMemories,
   createMemory,
@@ -28,6 +28,13 @@ const adding = ref(false)
 const editingId = ref<string | null>(null)
 const editDraft = ref('')
 const saving = ref(false)
+const search = ref('')
+
+const filtered = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  if (!q) return list.value
+  return list.value.filter((m) => m.content.toLowerCase().includes(q))
+})
 
 async function load() {
   loading.value = true
@@ -68,7 +75,7 @@ async function saveEdit() {
   if (!content) return
   saving.value = true
   try {
-    await updateMemory(props.agentId, editingId.value, content)
+    await updateMemory(props.agentId, editingId.value, { content })
     editingId.value = null
     await load()
     showToast(t('contact.memorySaved'))
@@ -114,6 +121,28 @@ async function clearAll() {
   }
 }
 
+async function togglePin(m: AgentMemory) {
+  try {
+    await updateMemory(props.agentId, m.id, { pinned: !m.pinned })
+    await load()
+    showToast(t('contact.memorySaved'))
+  } catch {
+    showToast(t('contact.memorySaveFailed'))
+  }
+}
+
+async function changeImportance(m: AgentMemory, e: Event) {
+  const value = Number((e.target as HTMLSelectElement).value)
+  if (!Number.isFinite(value)) return
+  try {
+    await updateMemory(props.agentId, m.id, { importance: value })
+    await load()
+    showToast(t('contact.memorySaved'))
+  } catch {
+    showToast(t('contact.memorySaveFailed'))
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -141,12 +170,14 @@ onMounted(load)
             {{ t('contact.memoryAdd') }}
           </button>
         </div>
+        <input v-model="search" class="search-input" :placeholder="t('contact.memorySearchPh')" />
       </div>
 
       <div class="list">
         <p v-if="error" class="status err">{{ error }}</p>
         <p v-else-if="!loading && list.length === 0" class="status">{{ t('contact.memoryEmpty') }}</p>
-        <div v-for="m in list" :key="m.id" class="mem-row">
+        <p v-else-if="!loading && filtered.length === 0" class="status">{{ t('contact.memoryNoMatch') }}</p>
+        <div v-for="m in filtered" :key="m.id" class="mem-row" :class="{ pinned: m.pinned }">
           <template v-if="editingId === m.id">
             <textarea v-model="editDraft" class="add-input" rows="3" />
             <div class="row-actions">
@@ -157,10 +188,32 @@ onMounted(load)
             </div>
           </template>
           <template v-else>
-            <p class="mem-content">{{ m.content }}</p>
+            <div class="mem-top">
+              <button
+                type="button"
+                class="pin-btn"
+                :class="{ active: m.pinned }"
+                :title="t('contact.memoryPinTitle')"
+                @click="togglePin(m)"
+              >
+                <svg viewBox="0 0 24 24" :fill="m.pinned ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1L3.2 9.4l6.1-.9z" />
+                </svg>
+              </button>
+              <p class="mem-content">{{ m.content }}</p>
+            </div>
             <div class="row-main">
-              <span class="mem-time">{{ formatTime(m.createdAt) }}</span>
+              <div class="mem-meta">
+                <span class="mem-time">{{ formatTime(m.createdAt) }}</span>
+                <span v-if="m.pinned" class="mem-badge pinned">{{ t('contact.memoryPinned') }}</span>
+                <span v-if="m.lastUsedAt" class="mem-badge">{{ t('contact.memoryLastUsed', { time: formatTime(m.lastUsedAt) }) }}</span>
+                <span v-if="m.hitCount > 0" class="mem-badge">{{ t('contact.memoryHitCount', { n: m.hitCount }) }}</span>
+                <span v-if="m.expiresAt" class="mem-badge">{{ t('contact.memoryExpires', { time: formatTime(m.expiresAt) }) }}</span>
+              </div>
               <div class="row-actions">
+                <select class="imp-select" :title="t('contact.memoryImportance')" :value="m.importance" @change="changeImportance(m, $event)">
+                  <option v-for="n in 5" :key="n" :value="n">{{ n }}</option>
+                </select>
                 <button class="link-btn" @click="startEdit(m)">{{ t('common.edit') }}</button>
                 <button class="link-btn danger" @click="removeOne(m)">{{ t('common.delete') }}</button>
               </div>
@@ -251,6 +304,25 @@ onMounted(load)
   }
 }
 
+.search-input {
+  width: 100%;
+  background: $bg-input;
+  border: 1px solid $border-color;
+  border-radius: $radius-sm;
+  color: $text-primary;
+  font-size: $font-size-sm;
+  padding: 6px $spacing-sm;
+  outline: none;
+
+  &::placeholder {
+    color: $text-tertiary;
+  }
+
+  &:focus {
+    border-color: rgba(var(--c-primary-rgb), 0.55);
+  }
+}
+
 .list {
   flex: 1;
   min-height: 120px;
@@ -280,7 +352,46 @@ onMounted(load)
   flex-direction: column;
   gap: $spacing-sm;
 
+  &.pinned {
+    border-color: rgba(var(--c-primary-rgb), 0.45);
+  }
+
+  .mem-top {
+    display: flex;
+    align-items: flex-start;
+    gap: $spacing-sm;
+  }
+
+  .pin-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    margin-top: 1px;
+    border-radius: $radius-sm;
+    color: $text-tertiary;
+    transition: color $transition-fast, background $transition-fast;
+
+    svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    &:hover {
+      color: $primary-color;
+      background: $bg-hover;
+    }
+
+    &.active {
+      color: $primary-color;
+    }
+  }
+
   .mem-content {
+    flex: 1;
+    min-width: 0;
     font-size: $font-size-sm;
     color: $text-primary;
     line-height: 1.6;
@@ -292,11 +403,49 @@ onMounted(load)
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: $spacing-sm;
+  }
+
+  .mem-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
   }
 
   .mem-time {
     font-size: $font-size-xs;
     color: $text-tertiary;
+  }
+
+  .mem-badge {
+    font-size: $font-size-xs;
+    line-height: 1;
+    padding: 3px 6px;
+    border-radius: $radius-sm;
+    color: $text-tertiary;
+    background: $bg-panel;
+
+    &.pinned {
+      color: $primary-color;
+      background: rgba(var(--c-primary-rgb), 0.12);
+    }
+  }
+
+  .imp-select {
+    font-size: $font-size-xs;
+    padding: 3px 4px;
+    border-radius: $radius-sm;
+    border: 1px solid $border-color;
+    background: $bg-panel;
+    color: $text-secondary;
+    cursor: pointer;
+    outline: none;
+
+    &:focus {
+      border-color: rgba(var(--c-primary-rgb), 0.55);
+    }
   }
 }
 

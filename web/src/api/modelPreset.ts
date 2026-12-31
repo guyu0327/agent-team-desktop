@@ -26,11 +26,12 @@ export function testModelPreset(data: {
   apiKey: string
   reasoningEffort: string
   model: string
+  endpointPath?: string
 }): Promise<ModelPresetTestResult> {
   return request('/model-presets/test', { method: 'POST', body: data })
 }
 
-/** 拉取供应商模型列表；编辑态 apiKey 留空时后端回落库内已存密钥；modelsUrl 为内置供应商的显式列表接口，空则后端按协议推导 */
+/** 拉取供应商模型列表；编辑态 apiKey 留空时后端回落库内已存密钥；modelsUrl 为显式列表接口（内置供应商或自定义覆盖），空则后端按协议推导 */
 export function fetchProviderModels(data: {
   presetId?: string
   protocol: string

@@ -6,6 +6,7 @@ import { useSkillStore } from '@/stores/skill'
 import { alertAction, confirmAction } from '@/composables/confirm'
 import { showToast } from '@/composables/toast'
 import SearchBar from '@/components/common/SearchBar.vue'
+import PanelResize from '@/components/common/PanelResize.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import InstallSkillsDialog from './InstallSkillsDialog.vue'
 import { t } from '@/i18n'
@@ -254,6 +255,7 @@ async function onCtxSelect(key: string) {
         />
       </div>
     </aside>
+    <PanelResize />
     <section class="content-area">
       <router-view />
     </section>

@@ -5,6 +5,7 @@ import { useBuiltinAgentStore } from '@/stores/builtinAgent'
 import { saveBuiltinDefaultReview } from '@/api/builtinAgent'
 import { showToast } from '@/composables/toast'
 import Avatar from '@/components/common/Avatar.vue'
+import TreeModelSelect from '@/components/common/TreeModelSelect.vue'
 import { isChatProtocol } from '@/utils/preset'
 import { t } from '@/i18n'
 
@@ -27,32 +28,31 @@ watch(
   },
 )
 
-// —— 模型选择：空 = 自动（跟随会话模型），其余为对话模型 ——
+// —— 模型选择：空 = 自动（跟随会话模型），其余为对话模型（运营商 + 具体模型） ——
 const draftPresetId = ref('')
+const draftModelName = ref('')
 const saving = ref(false)
 
 function loadDraft() {
   const pinned = item.value?.pinnedPresetId ?? ''
   // 指定的模型可能已被删除：下拉没有该选项会显示空白且保存钮灰死，归一为「自动」（后端本就回落自动逻辑）
   draftPresetId.value = pinned && presetStore.findById(pinned) ? pinned : ''
+  draftModelName.value = item.value?.pinnedModelName ?? ''
 }
 
 watch(item, loadDraft, { immediate: true })
 
 const chatPresets = computed(() => presetStore.presets.filter((p) => isChatProtocol(p.protocol)))
 
-/** 下拉选项文案：名称为主、备注括注（与 AgentForm 同口径） */
-function presetLabel(p: { name: string; remark: string }) {
-  return p.remark ? `${p.name}（${p.remark}）` : p.name
-}
-
-const dirty = computed(() => draftPresetId.value !== (item.value?.pinnedPresetId ?? ''))
+const dirty = computed(() =>
+  draftPresetId.value !== (item.value?.pinnedPresetId ?? '')
+  || draftModelName.value !== (item.value?.pinnedModelName ?? ''))
 
 async function save() {
   if (!item.value || !dirty.value || saving.value) return
   saving.value = true
   try {
-    await builtinStore.savePreset(item.value.roleId, draftPresetId.value)
+    await builtinStore.savePreset(item.value.roleId, draftPresetId.value, draftModelName.value)
     showToast(t('builtin.saved'))
   } catch (e) {
     showToast(e instanceof Error ? e.message : t('common.opFailed'))
@@ -106,10 +106,16 @@ async function toggleDefaultReview() {
         <div class="section-title">{{ t('builtin.modelLabel') }}</div>
         <div class="model-row">
           <!-- 说明放悬浮 title：输入控件下方不跟说明段落（界面规范） -->
-          <select v-model="draftPresetId" class="input" :title="t('builtin.modelHint')">
-            <option value="">{{ t('builtin.autoModel') }}</option>
-            <option v-for="p in chatPresets" :key="p.id" :value="p.id">{{ presetLabel(p) }}</option>
-          </select>
+          <TreeModelSelect
+            :presets="chatPresets"
+            :preset-id="draftPresetId"
+            :model-name="draftModelName"
+            allow-empty
+            :empty-label="t('builtin.autoModel')"
+            :title="t('builtin.modelHint')"
+            @update:preset-id="draftPresetId = $event"
+            @update:model-name="draftModelName = $event"
+          />
           <button type="button" class="btn primary" :disabled="!dirty || saving" @click="save">
             {{ saving ? t('common.saving') : t('builtin.save') }}
           </button>

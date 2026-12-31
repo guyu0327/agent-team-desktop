@@ -227,7 +227,7 @@ footer {
     <span class="brand-tag">操作手册</span>
   </a>
   <span class="spacer"></span>
-  <span class="ver-chip">v1.0.10</span>
+  <span class="ver-chip">v1.0.11</span>
   <a class="icon-btn" href="https://github.com/guyu0327/agent-team-desktop" target="_blank" rel="noopener" title="GitHub 仓库" aria-label="GitHub 仓库">
     <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
   </a>
@@ -243,7 +243,7 @@ footer {
 <a class="chap" href="#sec-1">1. 初识智群</a>
 <div class="subs"><a class="sec" href="#sec-1-1">主界面</a></div>
 <a class="chap" href="#sec-2">2. 消息与聊天</a>
-<div class="subs"><a class="sec" href="#sec-2-1">会话列表</a><a class="sec" href="#sec-2-2">会话窗口</a><a class="sec" href="#sec-2-3">显示更早的对话</a><a class="sec" href="#sec-2-4">右键消息菜单</a><a class="sec" href="#sec-2-5">会话菜单</a><a class="sec" href="#sec-2-6">切换模型与推理强度</a><a class="sec" href="#sec-2-7">上下文用量</a><a class="sec" href="#sec-2-8">@ 提及</a></div>
+<div class="subs"><a class="sec" href="#sec-2-1">会话列表</a><a class="sec" href="#sec-2-2">会话窗口</a><a class="sec" href="#sec-2-3">显示更早的对话</a><a class="sec" href="#sec-2-4">右键消息菜单</a><a class="sec" href="#sec-2-5">会话菜单</a><a class="sec" href="#sec-2-6">切换模型与推理强度</a><a class="sec" href="#sec-2-7">.1 输入框快捷操作</a><a class="sec" href="#sec-2-8">上下文用量</a><a class="sec" href="#sec-2-9">.1 回合中断后继续</a><a class="sec" href="#sec-2-10">@ 提及</a><a class="sec" href="#sec-2-11">.1 附件文档与配置类能力</a></div>
 <a class="chap" href="#sec-3">3. 群聊协作</a>
 <a class="chap" href="#sec-4">4. 定时任务</a>
 <div class="subs"><a class="sec" href="#sec-4-1">新建任务</a><a class="sec" href="#sec-4-2">管理任务</a></div>
@@ -275,7 +275,7 @@ footer {
 <article>
 <h1>智群 AgentTeam 操作手册</h1>
 <blockquote>
-<p>适用版本：v1.0.10（桌面版） · 更新日期：2026-12-18</p>
+<p>适用版本：v1.0.11（桌面版） · 更新日期：2026-12-31</p>
 <p>智群是一款本地运行的桌面应用：把多个 AI 智能体组成你的专属团队——支持单聊、群聊协作、定时任务、会话历史管理，还能把智能体接入微信与 QQ。所有数据保存在本机。</p>
 </blockquote>
 <hr>
@@ -369,6 +369,7 @@ footer {
 </ul>
 </li>
 <li>智能体执行<strong>写文件、跑终端命令、开网页</strong>等敏感操作时会弹出审批卡片，你可以放行或拒绝；后台任务（定时任务）的放行规则在任务上单独设置（见第 4 章）。</li>
+<li>智能体跑长命令时可以先看输入框右上角的<strong>后台任务胶囊</strong>：预计超过约 30 秒的命令会被建议转入后台，普通同步命令跑过 30 秒也会自动接管为后台任务，继续在后台运行，不会因为等待而被强行超时。</li>
 </ul>
 <h3 id="sec-2-3">2.3 显示更早的对话</h3>
 <p>会话很长时，窗口只加载最近的消息，顶部会出现「显示更早的对话」按钮，点击即可分批向前加载，不影响滚动位置：</p>
@@ -395,14 +396,28 @@ footer {
 <p>窗口右上角的时钟按钮是<strong>本会话的快捷历史</strong>，弹出该智能体最近的会话列表，点击「查看全部历史」跳转历史会话页：</p>
 <p><span class="shot"><img src="manual-img/11-history-pop.png" alt="快捷历史" loading="lazy" decoding="async"><span class="shot-cap">快捷历史</span></span></p>
 <h3 id="sec-2-6">2.6 切换模型与推理强度</h3>
-<p>点击输入框下方的模型名（如 <code>workbuddy/…</code>），弹出当前预设内的模型列表和<strong>推理强度档位</strong>，选择后下一回合生效：</p>
+<p>点击输入框下方的模型名（如 <code>workbuddy/…</code>），弹出当前预设内的模型列表和<strong>推理强度档位</strong>（low / medium / high / xhigh / max，默认跟随预设），选择后下一回合生效；正在回复时切换器会暂时禁用，避免把本轮已用的设置覆盖。模型列表会按「运营商 - 模型」展示，模型行带「默认」标记时表示该项来自预设默认；不支持的推理档位会降弱并提示原因，但服务端仍会夹紧兜底。</p>
 <p><span class="shot"><img src="manual-img/07-model-pop.png" alt="模型切换" loading="lazy" decoding="async"><span class="shot-cap">模型切换</span></span></p>
-<h3 id="sec-2-7">2.7 上下文用量</h3>
+<h3 id="sec-2-7">2.6.1 输入框快捷操作</h3>
+<ul>
+<li>输入框以 <code>/</code> 开头会弹出<strong>自定义命令</strong>候选面板，可用上下键选择、回车填入、Esc 关闭或鼠标点选；发送时 <code>$ARGUMENTS</code> 会替换为整段参数，<code>$1</code>…<code>$9</code> 替换为依次的参数。命令来自全局 <code>~/.agents/commands/</code> 和当前会话工作区 <code>.agents/commands/</code> 下的 Markdown 文件，同名项目命令覆盖全局。</li>
+<li>输入框上方的<strong>任务清单</strong>条显示智能体维护的进度（待办 / 进行中 / 完成、负责人）；默认折叠，全部完成自动折叠，可手动展开或点垃圾桶清空。团队协作时清单只在项目群侧显示。</li>
+<li>回复中仍可“插话”：当前成员把手头这句说完后，不再继续旧计划，而是以新的插话继续；输入框会提示「Enter 插话」。</li>
+</ul>
+<h3 id="sec-2-8">2.7 上下文用量</h3>
 <p>左下圆片显示当前会话的上下文占用百分比。点击展开明细：系统提示词、工具定义、对话消息各占多少：</p>
 <p><span class="shot"><img src="manual-img/08-ctx-pop.png" alt="上下文明细" loading="lazy" decoding="async"><span class="shot-cap">上下文明细</span></span></p>
-<p>会话变长后系统会自动做<strong>动态摘要压缩</strong>（在设置 → 协作与上下文中可调预算）；压缩中圆片旁会出现转圈，失败会显示叹号。</p>
-<h3 id="sec-2-8">2.8 @ 提及</h3>
+<p>会话变长后系统会自动做<strong>动态摘要压缩</strong>（在设置 → 协作与上下文中可调预算）；压缩中圆片旁会出现转圈，失败会显示叹号。指示条的三个分项分别显示系统提示词、工具定义和对话消息，分项之和会与实测总量对齐。</p>
+<h3 id="sec-2-9">2.7.1 回合中断后继续</h3>
+<p>应用崩溃、被杀或重启导致上一轮没收尾时，会话顶部会出现「上一轮回复被中断，可继续完成未完成的工作」横幅。点击「继续」会从已有工具记录接着跑；若本轮曾提交并批准过计划，横幅会保留「重新规划」入口，确认后会作废旧计划并按新任务重新提交计划。截断前的思考、正文和工具活动会尽量保留，不因重启清空。</p>
+<h3 id="sec-2-10">2.8 @ 提及</h3>
 <p>在群聊里输入 <code>@</code> 可选择成员；也可以直接<strong>右键成员头像 → @某智能体</strong> 把名字插进输入框。</p>
+<h3 id="sec-2-11">2.8.1 附件文档与配置类能力</h3>
+<ul>
+<li>选择文件时可上传 PDF、DOCX、XLSX、PPTX、CSV、TXT、Markdown；应用会在本机解析正文并按内容哈希缓存，重复附件不会重复解析。PDF 支持按页查看，扫描版会以页面图像交给支持视觉的模型，智能体用 <code>read_attachment</code> 按需续读。点击气泡里的附件胶囊可打开应用内预览。</li>
+<li>在全局 <code>~/.agents/hooks.json</code> 或项目工作区 <code>.agents/hooks.json</code> 可配置生命周期钩子，事件为 <code>preToolUse</code>、<code>postToolUse</code>、<code>toolError</code>、<code>sessionStart</code>、<code>sessionEnd</code>、<code>preCompact</code>；命令从标准输入接收 JSON 事件，退出码 0 放行、2 阻断，默认超时不阻断。项目钩子第一次出现或内容变化时会要求信任，运行日志记录完整结果。</li>
+<li>任务清单、路径链接、Markdown 图片和斜杠命令属于会话内容能力：消息里的本地图片走 <code>/api/fs/content</code> 内联显示，裸路径与本地链接可点击，不会把应用窗口导航到文件页。</li>
+</ul>
 <hr>
 <h2 id="sec-3">3. 群聊协作</h2>
 <p>点击会话列表右上角「⊕」发起群聊：</p>
@@ -476,6 +491,7 @@ footer {
 <ul>
 <li>「恢复到消息列表」：把聊天移回消息页继续聊；</li>
 <li>「恢复任务」：把定时任务重新加回定时任务页；</li>
+<li>历史详情同样显示任务清单和工具执行摘要；中断前的回合记录可回看，恢复消息后可在聊天页继续；</li>
 <li>彻底删除才会真正清掉记录（会二次确认）。</li>
 </ul>
 <hr>
@@ -489,7 +505,8 @@ footer {
 <p><span class="shot"><img src="manual-img/16-agent-form.png" alt="新建智能体" loading="lazy" decoding="async"><span class="shot-cap">新建智能体</span></span></p>
 <ul>
 <li><strong>头像 / 名称 / 描述 / 分组</strong>：基础资料；</li>
-<li><strong>模型预设</strong>（必选）：决定用哪些模型对话（见第 7 章）；</li>
+<li><strong>模型预设</strong>（必选）：决定可用的对话模型与默认项（见第 7 章）；</li>
+<li><strong>具体模型</strong>（可选）：在树形下拉中展开运营商，再选择其中一个模型；留空跟随预设默认。列表、详情和聊天切换器都显示「运营商 - 模型」；</li>
 <li><strong>绘图预设</strong>：需要画图时使用的模型；</li>
 <li><strong>人设提示词</strong>：定义角色与行为，如「你是资深代码审查员……」；</li>
 <li><strong>温度</strong>：回复的随机度，越高越发散；</li>
@@ -501,7 +518,7 @@ footer {
 <p><span class="shot"><img src="manual-img/17-agent-detail.png" alt="智能体详情" loading="lazy" decoding="async"><span class="shot-cap">智能体详情</span></span></p>
 <p>底部按钮：<strong>开始聊天</strong>、<strong>编辑</strong>、<strong>删除</strong>；「更多」菜单里还有<strong>查看历史</strong>与<strong>记忆数据</strong>（长期记忆的查看与清空）。</p>
 <h3 id="sec-6-4">6.4 系统内置智能体</h3>
-<p>「系统内置」分组里有 5 个功能角色：<strong>工具审批器、回复审查器、会话压缩器、群聊编排器、会话命名器</strong>。它们不参与对话，而是在后台默默工作：</p>
+<p>「系统内置」分组里有 5 个功能角色：<strong>工具审批器、回复审查器、会话压缩器、群聊编排器、会话命名器</strong>。它们不参与对话，而是在后台默默工作；其中会话命名器会在会话归档时或重新生成标题时生成 AI 标题。</p>
 <p><span class="shot"><img src="manual-img/18-builtin-detail.png" alt="内置角色" loading="lazy" decoding="async"><span class="shot-cap">内置角色</span></span></p>
 <ul>
 <li>每个内置角色可以固定一个专用模型（默认跟随当前会话的模型）；</li>
@@ -520,7 +537,7 @@ footer {
 </ul>
 <p><span class="shot"><img src="manual-img/21-preset-detail.png" alt="预设详情" loading="lazy" decoding="async"><span class="shot-cap">预设详情</span></span></p>
 <ul>
-<li>「模型目录」从在线目录一键导入常见模型的连接配置：</li>
+<li>「模型目录」从在线目录一键导入常见模型的连接配置；同页的<strong>模型规格库</strong>展示 models.dev 快照（模型 ID、推理档位、输入模态、上下文、最大输出、工具调用、温度限制、思考预算、价格、发布时间，支持按 ID 过滤、刷新与重置），规格库同时约束推理档位判断、不支持的参数、纯文本模型的视觉输入与压缩上下文窗口。接口地址支持域名直达、版本前缀、任意业务前缀、多层路径和完整端点粘贴；OpenAI 兼容模型的对话端点、模型列表地址和高级接口路径可在预设中分别校准，切换运营商模型时建议先用「测试连接」确认真实连通。</li>
 </ul>
 <p><span class="shot"><img src="manual-img/22-model-catalog.png" alt="模型目录" loading="lazy" decoding="async"><span class="shot-cap">模型目录</span></span></p>
 <hr>
@@ -597,7 +614,8 @@ footer {
 <ul>
 <li><strong>主工作区目录</strong>：智能体干活的地方（打开 / 修改 / 管理）；</li>
 <li><strong>白名单目录</strong>：允许智能体额外访问的目录；</li>
-<li><strong>数据管理</strong>：导出备份、从备份恢复、打开数据目录、查看日志（详见第 13 章）。</li>
+<li><strong>数据管理</strong>：导出备份、从备份恢复、打开数据目录、查看日志（详见第 13 章）；</li>
+<li>左侧列表栏右边界可拖动调宽（200–480px），双击恢复默认宽度；消息、通讯录、任务、历史、技能、MCP、模型页共用这一记忆。</li>
 </ul>
 <h3 id="sec-12-3">12.3 联网与浏览器</h3>
 <p><span class="shot"><img src="manual-img/35-settings-network.png" alt="联网与浏览器" loading="lazy" decoding="async"><span class="shot-cap">联网与浏览器</span></span></p>
@@ -613,7 +631,7 @@ footer {
 <h3 id="sec-12-5">12.5 协作与上下文</h3>
 <p><span class="shot"><img src="manual-img/37-settings-collab.png" alt="协作与上下文" loading="lazy" decoding="async"><span class="shot-cap">协作与上下文</span></span></p>
 <ul>
-<li><strong>回合限制</strong>：回合总时长上限（默认 120 分钟）、单次回复上限（10 分钟）、空闲超时（5 分钟，超时自动收尾）；</li>
+<li><strong>空闲超时</strong>：只保留空闲超时（默认 5 分钟，可调 1–60 分钟；事件间隔超限且无工具在跑时自动收尾）。回合总时长和单次回复上限已取消，长任务不会因为固定时长被截断；</li>
 <li><strong>上下文压缩</strong>：动态摘要压缩始终开启，调「上下文预算」即可控制压缩时机。</li>
 </ul>
 <h3 id="sec-12-6">12.6 关于</h3>
@@ -638,7 +656,7 @@ footer {
 <p class="faq-q"><strong>Q：智能体回复报「编排失败：HTTP transport error…」怎么办？</strong>
 通常是模型服务或本地模型网关没有启动/网络代理未连通。请确认模型服务在运行、网络可达后重试；可在浏览器或其它工具里先验证模型服务本身是否正常。</p>
 <p class="faq-q"><strong>Q：发消息后一直没回复？</strong>
-先看输入框下方是否变成「停止」（说明在回复中）；过久可点「停止」重发。连续失败时打开运行日志（第 11.2 节）查看具体错误。</p>
+先看输入框下方是否变成「停止」（说明在回复中）；过久可点「停止」重发。若智能体在跑长命令，输入框右上角会显示后台任务胶囊，普通同步命令超过约 30 秒也会自动转后台，不需要反复等待。连续失败时打开运行日志（第 11.2 节）查看具体错误。</p>
 <p class="faq-q"><strong>Q：会话删错了能找回吗？</strong>
 能。删除只是移入「历史会话」，在历史会话里「恢复到消息列表」即可；只有历史页里的彻底删除才会真正清除。</p>
 <p class="faq-q"><strong>Q：侧栏出现「已删除的智能体」？</strong>
@@ -652,7 +670,7 @@ footer {
 
 </article>
 <footer>
-  智群 AgentTeam v1.0.10 操作手册 · 更新日期 2026-12-18<br>
+  智群 AgentTeam v1.0.11 操作手册 · 更新日期 2026-12-31<br>
   <a href="https://github.com/guyu0327/agent-team-desktop" target="_blank" rel="noopener">GitHub 仓库</a> · 本页由 <code>docs/manual.md</code> 经 <code>npm run build:manual</code> 生成
 </footer>
 </main>

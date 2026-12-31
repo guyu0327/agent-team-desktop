@@ -63,7 +63,9 @@ const groups = computed<AgentGroup[]>(() => {
 
 // 通讯录同款描述：简介 → 预设名 → 未关联预设
 function agentDesc(a: Agent) {
-  return a.description || (a.presetId ? presetStore.findById(a.presetId)?.name : '') || t('common.noPreset')
+  const preset = a.presetId ? presetStore.findById(a.presetId) : undefined
+  const model = a.modelName && preset?.models.includes(a.modelName) ? a.modelName : ''
+  return a.description || (preset ? (model ? `${preset.name} - ${model}` : preset.name) : '') || t('common.noPreset')
 }
 
 // 多选模式的工作副本：组件每次打开重新挂载，初始值即父级已选集合

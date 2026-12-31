@@ -267,20 +267,23 @@ function createWindow() {
     win.show()
   }
 
-  // 外部链接（如模型控制台）一律交给系统默认浏览器，不在应用内开新窗口
+  // 外部链接（如模型控制台）与 mailto/tel 一律交给系统处理，不在应用内开新窗口
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+    if (/^(?:https?:|mailto:|tel:)/i.test(url)) shell.openExternal(url)
     return { action: 'deny' }
   })
 
   // 新窗口之外的第二道防线：当前窗口的页内跳转（消息里的普通 <a href> 链接等）。
-  // 离开应用自身的 http(s) 跳转一律转系统浏览器——既防外部网页把应用窗口整个顶掉，
-  // 也防外部页面加载进我们的窗口（窗口里注入着带本地访问令牌的 API 桥）
+  // 只允许应用自身页面（同文件路径导航/站内 hash；dev 下同源 http）存活，其余一律拦截：
+  // http(s)/mailto/tel 转系统处理，相对路径/file:/其它协议直接阻断——既防外部网页把应用窗口
+  // 整个顶掉，也防相对链接把窗口导航到磁盘/未知页面（窗口里注入着带本地访问令牌的 API 桥）
   win.webContents.on('will-navigate', (e, url) => {
-    if (!/^https?:/i.test(url)) return
     const cur = win.webContents.getURL()
-    let internal = url.startsWith('file://')
-    if (!internal && /^https?:/i.test(cur)) {
+    const base = (u) => u.split('#')[0].split('?')[0]
+    let internal = false
+    if (url.startsWith('file://')) {
+      internal = base(url) === base(cur)
+    } else if (/^https?:/i.test(url) && /^https?:/i.test(cur)) {
       try {
         internal = new URL(url).origin === new URL(cur).origin
       } catch {
@@ -289,7 +292,7 @@ function createWindow() {
     }
     if (!internal) {
       e.preventDefault()
-      shell.openExternal(url)
+      if (/^(?:https?:|mailto:|tel:)/i.test(url)) shell.openExternal(url)
     }
   })
 
@@ -553,27 +556,36 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     // 音乐律动：getDisplayMedia 系统回环采集（Windows）免弹窗自动放行——渲染层只取音轨做频谱，视频轨立即关闭。
     // 只在本应用的 session 内生效；屏幕画面不会流出到任何地方。
-    // 屏幕源缓存：desktopCapturer 首次枚举要初始化采集子系统，实测可慢到十几秒（点击→开启延迟的主因），
-    // 启动时后台预热一次 + 长 TTL 内复用，用户点 ♪ 时直接命中
-    let screenCache = null
-    let screenCacheAt = 0
-    const SCREEN_CACHE_TTL = 5 * 60_000
-    session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
-      const now = Date.now()
-      const cached = screenCache && now - screenCacheAt < SCREEN_CACHE_TTL
-      const lookup = cached ? Promise.resolve(screenCache) : desktopCapturer.getSources({ types: ['screen'] })
-      lookup.then((sources) => {
-        if (!cached) { screenCache = sources; screenCacheAt = now }
-        if (sources.length) callback({ video: sources[0], audio: 'loopback' })
-        else callback({})
-      }).catch(() => callback({}))
-    })
-    setTimeout(() => {
-      desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
-        screenCache = sources
-        screenCacheAt = Date.now()
-      }).catch(() => {})
-    }, 5000)
+    // Windows 直接回传合成的最小屏幕源，不走 desktopCapturer.getSources：
+    // 该调用在 Windows 上每次都会同步阻塞主进程约 2 秒（实测 1.6–2.6s），期间点击/键盘/窗口按钮/托盘 IPC 全部排队；
+    // 旧实现靠 5 分钟 TTL 的屏幕源缓存在正常情况下掩盖了它，但后台超时或系统掐断回环音轨后的首次重试会撞上冷枚举，
+    // 表现就是「后台一段时间回来卡几秒」。渲染层拿到流即停视频轨，只需主屏能开回环音频，合成源足够且零阻塞。
+    if (process.platform === 'win32') {
+      session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+        callback({ video: { id: 'screen:0:0', name: 'Screen' }, audio: 'loopback' })
+      })
+    } else {
+      // 非 Windows 保留屏幕源枚举与缓存（不会产生回环音轨，仅维持原有行为）
+      let screenCache = null
+      let screenCacheAt = 0
+      const SCREEN_CACHE_TTL = 5 * 60_000
+      session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+        const now = Date.now()
+        const cached = screenCache && now - screenCacheAt < SCREEN_CACHE_TTL
+        const lookup = cached ? Promise.resolve(screenCache) : desktopCapturer.getSources({ types: ['screen'] })
+        lookup.then((sources) => {
+          if (!cached) { screenCache = sources; screenCacheAt = now }
+          if (sources.length) callback({ video: sources[0], audio: 'loopback' })
+          else callback({})
+        }).catch(() => callback({}))
+      })
+      setTimeout(() => {
+        desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
+          screenCache = sources
+          screenCacheAt = Date.now()
+        }).catch(() => {})
+      }, 5000)
+    }
     if (isDev) {
       createWindow()
     } else {

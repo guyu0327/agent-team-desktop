@@ -22,6 +22,14 @@ const maskUp = ref(false)
 const conversationStore = useConversationStore()
 const presetStore = useModelPresetStore()
 
+/** 成员行模型文案：运营商 - 具体模型（未选模型时只显示运营商） */
+function memberModelText(a: { presetId?: string; modelName?: string }) {
+  const preset = a.presetId ? presetStore.findById(a.presetId) : undefined
+  if (!preset) return ''
+  const model = a.modelName && preset.models.includes(a.modelName) ? a.modelName : ''
+  return model ? `${preset.name} - ${model}` : preset.name
+}
+
 const name = ref('')
 const selectedIds = ref<string[]>([])
 /** 编排者（会话角色）：建群只能建被动群，自由讨论进群后在群菜单里切（避免建群时不设主持、
@@ -192,7 +200,7 @@ async function create() {
                 <Avatar :name="agent.name" :avatar="agent.avatar" :size="32" />
                 <div class="member-info">
                   <span class="member-name">{{ agent.name }}</span>
-                  <span class="member-desc">{{ agent.description || (agent.presetId && presetStore.findById(agent.presetId)?.name) || t('common.noPreset') }}</span>
+                  <span class="member-desc">{{ agent.description || memberModelText(agent) || t('common.noPreset') }}</span>
                 </div>
                 <span class="check" :class="{ checked: selectedIds.includes(agent.id) }">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">

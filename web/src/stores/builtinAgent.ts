@@ -29,12 +29,20 @@ export const useBuiltinAgentStore = defineStore('builtinAgent', () => {
   }
 
   /** 保存后本地同步更新（模型名取自预设 store），免重拉 */
-  async function savePreset(roleId: string, presetId: string) {
-    await saveBuiltinAgentPreset(roleId, presetId)
+  async function savePreset(roleId: string, presetId: string, modelName = '') {
+    await saveBuiltinAgentPreset(roleId, presetId, modelName)
     const idx = agents.value.findIndex((a) => a.roleId === roleId)
     if (idx === -1) return
-    const name = presetId ? useModelPresetStore().findById(presetId)?.name ?? '' : ''
-    agents.value[idx] = { ...agents.value[idx], pinnedPresetId: presetId, presetName: name }
+    const preset = presetId ? useModelPresetStore().findById(presetId) : undefined
+    const name = preset?.name ?? ''
+    const models = preset?.models ?? []
+    agents.value[idx] = {
+      ...agents.value[idx],
+      pinnedPresetId: presetId,
+      pinnedModelName: modelName && models.includes(modelName) ? modelName : '',
+      pinnedModels: models,
+      presetName: name,
+    }
   }
 
   /** 本地同步智能审批默认开关（toggle 即存后调用）：store 内对象与后端保持一致，

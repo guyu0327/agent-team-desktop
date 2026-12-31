@@ -2,8 +2,10 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import type { BrowseActivityItem, Message, ToolActivityItem, WebActivityItem } from '@/types'
 import Avatar from '@/components/common/Avatar.vue'
+import DocumentPreviewDialog from '@/components/common/DocumentPreviewDialog.vue'
 import { renderMarkdown } from '@/utils/markdown'
 import { fsContentUrl } from '@/utils/image'
+import { documentTypeLabel, isDocumentPath } from '@/utils/documents'
 import { openLocalPath } from '@/api/desktop'
 import { showToast } from '@/composables/toast'
 import { t } from '@/i18n'
@@ -147,7 +149,14 @@ function onOverlayClick(e: MouseEvent) {
   if (e.target === e.currentTarget) closeViewer()
 }
 
-async function openAttachment(path: string) {
+const docPreview = ref<{ path: string; name?: string } | null>(null)
+
+async function openAttachment(path: string, name?: string) {
+  // 支持的文档类型走应用内预览（元数据/大纲/内容/扫描页图像），其余文件仍用系统默认程序打开
+  if (isDocumentPath(path)) {
+    docPreview.value = { path, name }
+    return
+  }
   const err = await openLocalPath(path)
   if (err) showToast(err)
 }
@@ -347,6 +356,14 @@ function toolLabel(tool: string) {
   return key ? t(key) : tool
 }
 
+/** 折叠条文件条目只显示文件名+后缀（兼容 Windows/POSIX 分隔符与结尾斜杠）；完整地址放 title 悬浮显示 */
+function fileBaseName(target?: string) {
+  if (!target) return ''
+  const clean = target.replace(/[\\/]+$/, '')
+  const idx = Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/'))
+  return idx >= 0 ? clean.slice(idx + 1) : clean
+}
+
 /** 审批官条目的结论徽标：放行（绿）/ 拒绝（红）/ 转交用户（橙） */
 function reviewVerdict(item: ToolActivityItem) {
   if (item.ok === true) return { label: t('chat.reviewVerdictAllow'), cls: 'allow' }
@@ -412,13 +429,14 @@ defineOptions({ inheritAttrs: false })
               alt=""
               @click="viewImage(att.path)"
             />
-            <span v-else class="attachment clickable" :title="`${att.path}${t('common.openClick')}`" @click="openAttachment(att.path)">
+            <span v-else class="attachment clickable" :class="{ doc: isDocumentPath(att.path) }" :title="`${att.path}${t('common.openClick')}`" @click="openAttachment(att.path, att.name)">
               <svg v-if="att.type === 'dir'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
                 <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
               </svg>
               <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
                 <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zm0 0v5h5" />
               </svg>
+              <span v-if="isDocumentPath(att.path)" class="att-type">{{ documentTypeLabel(att.path) }}</span>
               <span class="att-name">{{ att.name }}</span>
             </span>
           </template>
@@ -542,7 +560,7 @@ defineOptions({ inheritAttrs: false })
                   class="wa-text link"
                   :title="`${item.target}（${t('chat.toolOpenHint')}）`"
                   @click.stop.prevent="openToolPath(item.openPath)"
-                >{{ item.target }}</a>
+                >{{ fileBaseName(item.target) }}</a>
                 <span v-else-if="item.target" class="wa-text" :title="item.target">{{ item.target }}</span>
                 <span v-if="item.ok === false" class="wa-err" :title="item.errorText || undefined">{{ item.errorText || t('chat.toolCallFail') }}</span>
                 <span v-if="diffStat(item.diff).add || diffStat(item.diff).del" class="diff-stat" :title="t('chat.toolDiff')"><i v-if="diffStat(item.diff).add" class="add">+{{ diffStat(item.diff).add }}</i><i v-if="diffStat(item.diff).del" class="del">−{{ diffStat(item.diff).del }}</i></span>
@@ -558,8 +576,12 @@ defineOptions({ inheritAttrs: false })
                   class="wa-text link"
                   :title="`${item.target}（${t('chat.toolOpenHint')}）`"
                   @click.prevent="openToolPath(item.openPath)"
-                >{{ item.target }}</a>
+                >{{ fileBaseName(item.target) }}</a>
                 <span v-else-if="item.target" class="wa-text" :title="item.target">{{ item.target }}</span>
+                <span
+                  v-if="item.tool === 'read_file' && item.lineRange && item.ok !== false"
+                  class="wa-lines"
+                >{{ item.lineRange }}</span>
                 <span v-if="item.ok === false" class="wa-err" :title="item.errorText || undefined">{{ item.errorText || t('chat.toolCallFail') }}</span>
               </template>
               <pre v-if="item.diff && diffOpen.has(idx)" class="diff-box"><code v-for="(l, li) in diffLines(item.diff)" :key="li" :class="l.cls">{{ l.text + '\n' }}</code></pre>
@@ -569,6 +591,13 @@ defineOptions({ inheritAttrs: false })
       </div>
     </div>
   </div>
+
+  <DocumentPreviewDialog
+    v-if="docPreview"
+    :path="docPreview.path"
+    :name="docPreview.name"
+    @close="docPreview = null"
+  />
 
   <Teleport to="body">
     <div v-if="viewerSrc" ref="viewerEl" class="img-viewer" @click="onOverlayClick" @wheel.prevent="onWheel">
@@ -854,6 +883,16 @@ defineOptions({ inheritAttrs: false })
         white-space: nowrap;
       }
 
+      /* 读取文件条目的行区间（如 12-34）：行尾等宽小字，与退出码/审批耗时同款 */
+      .wa-lines {
+        flex-shrink: 0;
+        margin-left: auto;
+        font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+        font-size: 11px;
+        color: $text-tertiary;
+        white-space: nowrap;
+      }
+
       /* 着色 diff 块：独占折叠条一整行，深底等宽字号，行级着色（与代码块同款配色） */
       .diff-box {
         flex-basis: 100%;
@@ -1103,7 +1142,17 @@ defineOptions({ inheritAttrs: false })
     }
   }
 
-  .attachments {
+  .attachment .att-type {
+  flex-shrink: 0;
+  font-size: $font-size-xs;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: $radius-sm;
+  color: $primary-color;
+  background: rgba(var(--c-primary-rgb), 0.12);
+}
+
+.attachments {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
@@ -1262,6 +1311,9 @@ defineOptions({ inheritAttrs: false })
 
     :deep(a) {
       color: $primary-color;
+      /* 链接溢出时才断行（不再逐字硬拆）：裸长链接已被 markdown.ts 压缩为
+         域名/…/尾段，正常情况下不折行，异常长的在需要处断 */
+      overflow-wrap: anywhere;
     }
 
     :deep(a:hover) {

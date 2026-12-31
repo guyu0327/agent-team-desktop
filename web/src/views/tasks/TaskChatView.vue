@@ -14,9 +14,10 @@ import type { Agent, AskRequest, Message, OpRequest, ScheduledTask } from '@/typ
 import MessageBubble from '@/components/common/MessageBubble.vue'
 import AskCard from '@/components/common/AskCard.vue'
 import { ensureTicker, formatRemaining, remainingSeconds } from '@/utils/countdown'
-import { isBgWakeNote } from '@/utils/messages'
+import { isHiddenUserNote } from '@/utils/messages'
 import { isSessionGrantableOp } from '@/utils/opTypes'
 import ContextMenu from '@/components/common/ContextMenu.vue'
+import TodoListBar from '@/components/common/TodoListBar.vue'
 import Avatar from '@/components/common/Avatar.vue'
 import {
   deleteConversationTasks,
@@ -96,7 +97,7 @@ const messages = computed(() => conversationStore.currentMessages)
 
 /** 任务触发的合成消息（user 轮次带 taskId）不在前端展示，只看执行结果；后台任务唤醒附注同理（仅模型上下文可见） */
 const visibleMessages = computed(() =>
-  messages.value.filter((m) => !(m.senderType === 'user' && m.taskId) && !isBgWakeNote(m)),
+  messages.value.filter((m) => !(m.senderType === 'user' && m.taskId) && !isHiddenUserNote(m)),
 )
 
 watch(conversation, (conv) => {
@@ -198,6 +199,8 @@ const OP_TITLES = computed<Record<string, string>>(() => ({
     task_update: t('chat.opTaskUpdate'),
     task_delete: t('chat.opTaskDelete'),
     file_delete: t('chat.opFileDelete'),
+  memory_update: t('chat.opMemoryUpdate'),
+  memory_delete: t('chat.opMemoryDelete'),
   mcp_server_create: t('chat.opMcpServerCreate'),
   mcp_server_update: t('chat.opMcpServerUpdate'),
   mcp_server_delete: t('chat.opMcpServerDelete'),
@@ -210,6 +213,48 @@ async function answerAsk(ask: AskRequest, text: string) {
     await conversationStore.answerAskCard(props.id, ask, text)
   } catch (err) {
     alertAction(err instanceof Error ? err.message : t('common.opFailed'))
+  }
+}
+
+const turnInterrupted = computed(() => !!conversationStore.turnStateByConv[props.id]?.interrupted)
+const resumablePlan = computed(() => conversationStore.turnStateByConv[props.id]?.resumablePlan)
+const resumablePlanBrief = computed(() => {
+  const plan = resumablePlan.value?.plan?.replace(/\s+/g, ' ').trim() ?? ''
+  return plan.length > 60 ? `${plan.slice(0, 60)}…` : plan
+})
+const todos = computed(() => conversationStore.todosByConv[props.id] ?? [])
+const turnBusy = computed(() => !!conversationStore.typingByConv[props.id] || !!conversationStore.activeMsgIdByConv[props.id])
+
+async function handleContinueTurn() {
+  if (turnBusy.value) return
+  try {
+    await conversationStore.continueRound(props.id)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : t('chat.continueFailed'))
+  }
+}
+
+async function handleReplanTurn() {
+  if (turnBusy.value) return
+  const ok = await confirmAction({
+    title: t('chat.turnReplanTitle'),
+    message: t('chat.turnReplanConfirm'),
+    confirmText: t('chat.turnReplanOk'),
+    cancelText: t('chat.turnReplanCancel'),
+  })
+  if (!ok) return
+  try {
+    await conversationStore.continueRound(props.id, 'replan')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : t('chat.continueFailed'))
+  }
+}
+
+async function handleClearTodos() {
+  try {
+    await conversationStore.clearTodos(props.id)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : t('todo.clearFailed'))
   }
 }
 
@@ -726,6 +771,23 @@ async function onMoreSelect(key: string) {
       <span>{{ configTip }}</span>
       <router-link :to="`/contact/${singleAgent.id}`" class="link">{{ t('chat.goConfig') }}</router-link>
     </div>
+
+    <div v-if="turnInterrupted" class="turn-interrupted">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v6M12 16h.01" />
+      </svg>
+      <span>{{ t('chat.turnInterrupted') }}</span>
+      <span v-if="resumablePlan" class="turn-plan-hint">{{ t('chat.turnResumePlan', { plan: resumablePlanBrief }) }}</span>
+      <button type="button" class="turn-continue-btn" :disabled="turnBusy" @click="handleContinueTurn">
+        {{ turnBusy ? t('chat.turnContinuing') : t('chat.turnContinue') }}
+      </button>
+      <button v-if="resumablePlan" type="button" class="turn-replan-btn" :disabled="turnBusy" @click="handleReplanTurn">
+        {{ t('chat.turnReplan') }}
+      </button>
+    </div>
+
+    <TodoListBar v-if="todos.length" :todos="todos" @clear="handleClearTodos" />
 
     <div v-if="pendingRequests.length > 0" class="op-requests">
       <div v-for="r in pendingRequests" :key="r.requestId" class="op-card">
@@ -1504,6 +1566,74 @@ async function onMoreSelect(key: string) {
 
     &:hover {
       background: rgba(7, 193, 96, 0.08);
+    }
+  }
+}
+
+.turn-interrupted {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  padding: $spacing-sm $spacing-lg;
+  background: rgba(var(--c-primary-rgb), 0.08);
+  border-top: 1px solid rgba(var(--c-primary-rgb), 0.22);
+  color: $text-secondary;
+  font-size: $font-size-sm;
+  flex-shrink: 0;
+
+  svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: $primary-color;
+  }
+
+  .turn-plan-hint {
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: $text-secondary;
+    opacity: 0.85;
+  }
+
+  .turn-replan-btn {
+    margin-left: 0;
+    padding: 4px $spacing-md;
+    border-radius: $radius-sm;
+    border: 1px solid rgba(var(--c-primary-rgb), 0.35);
+    background: transparent;
+    color: $primary-color;
+    font-size: $font-size-sm;
+    cursor: pointer;
+    flex-shrink: 0;
+    &:hover {
+      background: rgba(var(--c-primary-rgb), 0.08);
+    }
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  }
+
+  .turn-continue-btn {
+    order: 10;
+    padding: 4px $spacing-md;
+    border-radius: $radius-sm;
+    background: $primary-color;
+    color: $text-white;
+    font-size: $font-size-xs;
+    cursor: pointer;
+    transition: background $transition-fast;
+
+    &:hover:not(:disabled) {
+      background: $primary-hover;
+    }
+
+    &:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
     }
   }
 }

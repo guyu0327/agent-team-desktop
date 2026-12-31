@@ -8,6 +8,7 @@ import { restoreArchivedTask } from '@/api/tasks'
 import { confirmAction } from '@/composables/confirm'
 import { showToast } from '@/composables/toast'
 import SearchBar from '@/components/common/SearchBar.vue'
+import PanelResize from '@/components/common/PanelResize.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import ConversationItem from '@/views/message/components/ConversationItem.vue'
 import { dayKeyOf, dayLabelOf } from '@/utils/time'
@@ -296,6 +297,7 @@ async function onCtxSelect(key: string) {
         />
       </div>
     </aside>
+    <PanelResize />
     <section class="content-area">
       <router-view />
     </section>

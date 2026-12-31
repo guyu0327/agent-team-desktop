@@ -6,7 +6,7 @@ import { alertAction } from '@/composables/confirm'
 import { showToast } from '@/composables/toast'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/utils/time'
-import { isBgWakeNote } from '@/utils/messages'
+import { isHiddenUserNote } from '@/utils/messages'
 
 export type ExportKind = 'single' | 'group' | 'task' | 'history'
 
@@ -73,7 +73,7 @@ function buildMarkdown(
   meta.push(`${t('export.exportedAt')}${formatDateTime(Date.now())}`)
   out.push(`- ${meta.join(' · ')}`, '', '---', '')
   for (const m of msgs) {
-    if (isBgWakeNote(m)) continue // 唤醒附注仅模型上下文可见，界面不展示，导出同口径跳过
+    if (isHiddenUserNote(m)) continue // 唤醒附注仅模型上下文可见，界面不展示，导出同口径跳过
     if (m.type === 'system' || m.senderType === 'system') {
       out.push(`> ${t('export.systemNote')}${m.content}`, '')
       continue

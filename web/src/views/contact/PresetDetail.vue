@@ -44,19 +44,13 @@ const isImage = computed(() => !!preset.value && !isChatProtocol(preset.value.pr
 const metaRows = computed(() => {
   const p = preset.value
   if (!p) return []
-  const rows = [
+  const rows: { label: string; value?: string; warn?: boolean; models?: boolean }[] = [
     { label: t('models.typeLabel'), value: PROTOCOL_LABELS.value[p.protocol] ?? p.protocol, warn: false },
     { label: t('models.apiLabel'), value: p.baseUrl, warn: false },
     { label: t('models.keyLabel'), value: p.hasKey ? t('models.keyConfigured') : t('models.keyMissing'), warn: !p.hasKey },
+    // 模型列表单独渲染为可滚动列表（详情页不展示合并文本，默认徽标在列表行内）
+    { label: t('presetForm.modelsLabel'), models: true },
   ]
-  // 模型列表按用户拖拽顺序展示；默认调用模型为用户点选项，单独一行
-  const models = (p.models ?? []).join('、')
-  if (models) {
-    rows.push({ label: t('presetForm.modelsLabel'), value: models, warn: false })
-  }
-  if (p.defaultModel) {
-    rows.push({ label: t('models.defaultLabel'), value: p.defaultModel, warn: false })
-  }
   if (!isImage.value) {
     // 统一推理强度对所有对话协议生效：后端按模型家族换算为各家思考参数，前端只展示档位名
     const effort = p.reasoningEffort ?? ''
@@ -72,6 +66,40 @@ const metaRows = computed(() => {
   rows.push({ label: t('models.remarkLabel'), value: p.remark || t('contact.notSet'), warn: false })
   return rows
 })
+
+/** 实际生效的默认模型：优先点选的（须在列表内），否则回落列表第一个 */
+const effectiveDefault = computed(() => {
+  const p = preset.value
+  if (!p) return ''
+  return p.defaultModel && p.models.includes(p.defaultModel) ? p.defaultModel : (p.models[0] ?? '')
+})
+
+const switchingDefault = ref(false)
+
+/** 点选列表行即切换默认模型并立即持久化（apiKey 留空表示保持库内已存密钥） */
+async function setDefault(model: string) {
+  const p = preset.value
+  if (!p || switchingDefault.value || model === effectiveDefault.value) return
+  switchingDefault.value = true
+  try {
+    await presetStore.updatePresetById(p.id, {
+      name: p.name,
+      protocol: p.protocol,
+      baseUrl: p.baseUrl,
+      apiKey: '',
+      models: p.models,
+      defaultModel: model,
+      remark: p.remark,
+      reasoningEffort: p.reasoningEffort,
+      modelsUrl: p.modelsUrl,
+      endpointPath: p.endpointPath,
+    })
+  } catch (e) {
+    alertAction(e instanceof Error ? e.message : t('models.defaultSwitchFail'))
+  } finally {
+    switchingDefault.value = false
+  }
+}
 
 const usingAgents = computed(() => {
   const p = preset.value
@@ -125,7 +153,20 @@ async function remove() {
         <div class="meta-list">
           <div v-for="row in metaRows" :key="row.label" class="meta-row">
             <span class="label">{{ row.label }}</span>
-            <span class="value" :class="{ warn: row.warn }">{{ row.value }}</span>
+            <div v-if="row.models" class="value model-list" :class="{ busy: switchingDefault }">
+              <div
+                v-for="m in preset.models"
+                :key="m"
+                class="model-row"
+                :class="{ default: m === effectiveDefault }"
+                :title="m === effectiveDefault ? undefined : t('presetForm.modelSetDefaultTitle')"
+                @click="setDefault(m)"
+              >
+                <span class="model-id" :title="m">{{ m }}</span>
+                <span v-if="m === effectiveDefault" class="default-badge">{{ t('presetForm.modelDefault') }}</span>
+              </div>
+            </div>
+            <span v-else class="value" :class="{ warn: row.warn }">{{ row.value }}</span>
           </div>
 
           <div class="usage">
@@ -266,6 +307,61 @@ async function remove() {
       color: #fa9d3b;
     }
   }
+
+  .value.model-list {
+    flex: 1;
+    min-width: 0;
+    max-height: 96px;
+    overflow-y: auto;
+    word-break: normal;
+
+    &.busy {
+      pointer-events: none;
+      opacity: 0.6;
+    }
+  }
+}
+
+// 与编辑页 ModelListEditor 同款行样式（详情页只做默认切换，无拖拽/编辑/删除）
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  padding: 6px $spacing-sm;
+  border-radius: $radius-sm;
+  background: $bg-input;
+  cursor: pointer;
+  user-select: none;
+
+  &:hover:not(.default) {
+    background: $bg-hover;
+  }
+
+  &.default {
+    cursor: default;
+    box-shadow: inset 0 0 0 1px rgba(var(--c-primary-rgb), 0.45);
+  }
+}
+
+.model-id {
+  flex: 1;
+  min-width: 0;
+  font-size: $font-size-sm;
+  line-height: 20px;
+  color: $text-primary;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.default-badge {
+  flex-shrink: 0;
+  font-size: $font-size-xs;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: $radius-sm;
+  color: $primary-color;
+  background: rgba(var(--c-primary-rgb), 0.12);
 }
 
 .usage {

@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SearchBar from '@/components/common/SearchBar.vue'
+import PanelResize from '@/components/common/PanelResize.vue'
 import Avatar from '@/components/common/Avatar.vue'
 import ContextMenu from '@/components/common/ContextMenu.vue'
 import AgentMemoryModal from './AgentMemoryModal.vue'
@@ -41,7 +42,7 @@ const builtinRows = computed(() =>
     name: builtinStore.displayName(b),
     avatar: b.avatar,
     description: builtinStore.displayDescription(b),
-    presetName: b.presetName,
+    presetName: b.pinnedModelName ? `${b.presetName} - ${b.pinnedModelName}` : b.presetName,
     builtin: true,
   })),
 )
@@ -70,15 +71,22 @@ function toggleGroup(name: string) {
   localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...next]))
 }
 
+/** 智能体的“运营商 - 模型”展示文案 */
+function agentModelText(a: { presetId?: string; modelName?: string }): string {
+  const preset = a.presetId ? presetStore.findById(a.presetId) : undefined
+  if (!preset) return ''
+  const model = a.modelName && preset.models.includes(a.modelName) ? a.modelName : ''
+  return model ? `${preset.name} - ${model}` : preset.name
+}
+
 const filteredAgents = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
   if (!q) return agentStore.agents
   return agentStore.agents.filter((a) => {
-    const presetName = a.presetId ? (presetStore.findById(a.presetId)?.name ?? '') : ''
     return (
       a.name.toLowerCase().includes(q) ||
       a.description.toLowerCase().includes(q) ||
-      presetName.toLowerCase().includes(q)
+      agentModelText(a).toLowerCase().includes(q)
     )
   })
 })
@@ -288,7 +296,7 @@ async function onCtxSelect(key: string) {
                 <Avatar :name="agent.name" :avatar="agent.avatar" :size="36" />
                 <div class="agent-info">
                   <span class="name">{{ agent.name }}</span>
-                  <span class="desc">{{ agent.description || (agent.presetId ? presetStore.findById(agent.presetId)?.name : '') || t('common.noPreset') }}</span>
+                  <span class="desc">{{ agent.description || agentModelText(agent) || t('common.noPreset') }}</span>
                 </div>
               </div>
             </router-link>
@@ -313,6 +321,7 @@ async function onCtxSelect(key: string) {
         />
       </div>
     </aside>
+    <PanelResize />
     <section class="content-area">
       <router-view />
     </section>

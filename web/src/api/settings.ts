@@ -28,8 +28,6 @@ export function getWorkspaceMigrateProgress(): Promise<WorkspaceMigrateProgress>
 }
 
 export interface CoordinationLimits {
-  overallMinutes: number
-  memberMinutes: number
   idleMinutes: number
 }
 
@@ -37,8 +35,8 @@ export function getCoordinationLimits(): Promise<CoordinationLimits> {
   return request('/settings/coordination')
 }
 
-export function updateCoordinationLimits(overallMinutes: number, memberMinutes: number, idleMinutes: number): Promise<CoordinationLimits> {
-  return request('/settings/coordination', { method: 'PUT', body: { overallMinutes, memberMinutes, idleMinutes } })
+export function updateCoordinationLimits(idleMinutes: number): Promise<CoordinationLimits> {
+  return request('/settings/coordination', { method: 'PUT', body: { idleMinutes } })
 }
 
 /** 网络代理：直接连接(direct)/跟随系统(system)/手动配置(manual)，修改即时生效 */

@@ -428,11 +428,12 @@ html[data-theme='light'] {
 }
 
 /* 正文文本节点里的本地文件路径（utils/markdown.ts 转出的可点链接）：
-   与工具折叠条里的路径一致，点击用系统默认方式打开；长路径允许折行 */
+   与工具折叠条里的路径一致，点击用系统默认方式打开；溢出时才在任意点断行
+   （break-all 会在放得下换行时也硬拆，anywhere 只在放不下时断，观感更整） */
 .file-link {
   color: var(--c-primary);
   cursor: pointer;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   text-decoration: underline;
   text-decoration-style: dotted;
   text-underline-offset: 3px;

@@ -17,6 +17,8 @@ const envelopes: number[] = []
 let painter: ((amps: number[]) => void) | null = null
 /** 开关意图持久化：重启后自动恢复；采集必须由用户手势触发，恢复失败则挂到窗口第一次点击 */
 const STORE_KEY = 'chat-music-dance'
+/** 开关意图（与「当前是否正在采集」分开）：离开聊天页会停采集，但设置里的开关仍应显示为开启 */
+const enabled = ref(localStorage.getItem(STORE_KEY) === '1')
 let gestureHooked = false
 
 function hookFirstGesture() {
@@ -81,6 +83,7 @@ async function start() {
     freq = new Uint8Array(analyser.frequencyBinCount)
     active.value = true
     localStorage.setItem(STORE_KEY, '1')
+    enabled.value = true
     // 采集被系统外因掐断（如输出设备切换）时保持意图，等下一次手势重试
     tracks[0].onended = () => {
       dispose()
@@ -131,9 +134,10 @@ function dispose() {
 /** 用户主动关闭：清掉持久化意图，重启后不再自动恢复 */
 function stop() {
   localStorage.removeItem(STORE_KEY)
+  enabled.value = false
   dispose()
 }
 
 export function useMusicDance() {
-  return { active, start, stop, resumeIfNeeded, setCount, setPainter, dispose }
+  return { active, enabled, start, stop, resumeIfNeeded, setCount, setPainter, dispose }
 }

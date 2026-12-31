@@ -55,8 +55,11 @@ const agentSkills = computed(() =>
 const metaRows = computed(() => {
   if (!agent.value) return []
   const preset = agent.value.presetId ? presetStore.findById(agent.value.presetId) : undefined
+  const modelEffective = agent.value.modelName && preset?.models.includes(agent.value.modelName)
+    ? agent.value.modelName
+    : (preset ? (preset.defaultModel && preset.models.includes(preset.defaultModel) ? preset.defaultModel : (preset.models[0] ?? '')) : '')
   return [
-    { label: t('contact.presetLabel'), value: preset ? preset.name : t('contact.noPresetChat'), to: preset ? `/models/${preset.id}` : '' },
+    { label: t('contact.presetLabel'), value: preset ? (modelEffective ? `${preset.name} - ${modelEffective}` : preset.name) : t('contact.noPresetChat'), to: preset ? `/models/${preset.id}` : '' },
     { label: t('contact.tempLabel'), value: String(agent.value.temperature), to: '' },
   ]
 })
